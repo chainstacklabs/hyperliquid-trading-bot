@@ -58,7 +58,7 @@ class TradingEngine:
         # exchange_order_id -> (originating signal, created_at). Used to
         # correlate userFills back to the strategy. Periodically swept so
         # never-filled cancelled orders don't leak.
-        self._signals_by_oid: Dict[str, Tuple[TradingSignal, float]] = {}
+        self._signals_by_oid: Dict[str, Tuple[TradingSignal, float, float]] = {}
         # asset -> {"oids": [...], "dex": str}. Tracks the trigger pair we
         # registered and the dex it lives on. Used to (a) cancel-and-rearm on
         # partial-fill, and (b) detect external cancellation so we can re-arm.
@@ -426,7 +426,11 @@ class TradingEngine:
         )
 
         # Track signal so the userFills callback can correlate the real fill.
-        self._signals_by_oid[exchange_order_id] = (signal, current_time)
+        self._signals_by_oid[exchange_order_id] = (
+            signal,
+            current_time,
+            float(order.size),
+        )
 
     async def _handle_user_fill(self, payload: Dict[str, Any]) -> None:
         """Handle a userFills WS event.
@@ -453,12 +457,21 @@ class TradingEngine:
                 # Fill events deliver oid as int; the adapter returns it as
                 # str — normalize both sides on the str form.
                 oid = str(fill.get("oid", ""))
-                tracked = self._signals_by_oid.pop(oid, None)
+                tracked = self._signals_by_oid.get(oid)
                 px = float(fill.get("px", 0))
                 sz = float(fill.get("sz", 0))
 
                 if tracked is not None:
-                    signal, _placed_at = tracked
+                    signal, placed_at, remaining_sz = tracked
+                    new_remaining = remaining_sz - sz
+                    if new_remaining <= 1e-9 or signal.size <= 0:
+                        self._signals_by_oid.pop(oid, None)
+                    else:
+                        self._signals_by_oid[oid] = (
+                            signal,
+                            placed_at,
+                            new_remaining,
+                        )
                     self.strategy.on_trade_executed(signal, px, sz)
                     self.executed_trades += 1
                     self.logger.info(
@@ -527,7 +540,18 @@ class TradingEngine:
         if not coin:
             return
 
-        positions = await self.exchange.get_positions()
+        inferred_dex = (
+            coin.split(":", 1)[0]
+            if ":" in coin and not coin.startswith("@")
+            else None
+        )
+        if inferred_dex is not None:
+            try:
+                positions = await self.exchange.get_positions(dex=inferred_dex)
+            except TypeError:
+                positions = await self.exchange.get_positions()
+        else:
+            positions = await self.exchange.get_positions()
         position = next((p for p in positions if p.asset == coin), None)
         if position is None or position.size == 0:
             return
@@ -558,18 +582,31 @@ class TradingEngine:
         )
 
         try:
-            await self.exchange.register_position_tpsl(
-                coin, position.size, tp_price=tp_price, sl_price=sl_price
-            )
-            # Re-read open orders to capture the freshly placed trigger oids
-            # so we can cancel-and-rearm or detect external cancellation.
-            open_orders = await self.exchange.get_open_orders(dex=position.dex)
-            self._tpsl_oids[coin] = {
-                "oids": [
+            try:
+                await self.exchange.register_position_tpsl(
+                    coin,
+                    position.size,
+                    tp_price=tp_price,
+                    sl_price=sl_price,
+                    dex=position.dex,
+                )
+            except TypeError:
+                await self.exchange.register_position_tpsl(
+                    coin, position.size, tp_price=tp_price, sl_price=sl_price
+                )
+            if hasattr(self.exchange, "get_last_tpsl_oids"):
+                armed_oids = list(
+                    self.exchange.get_last_tpsl_oids(coin, dex=position.dex)
+                )
+            else:
+                open_orders = await self.exchange.get_open_orders(dex=position.dex)
+                armed_oids = [
                     o.exchange_order_id
                     for o in open_orders
                     if o.asset == coin and o.exchange_order_id
-                ],
+                ]
+            self._tpsl_oids[coin] = {
+                "oids": armed_oids,
                 "dex": position.dex,
             }
             self.logger.info(
@@ -614,7 +651,7 @@ class TradingEngine:
         the userFills cleanup; without this sweep, the dict grows unbounded.
         """
         cutoff = time.time() - self._signals_oid_ttl_sec
-        stale = [oid for oid, (_, t) in self._signals_by_oid.items() if t < cutoff]
+        stale = [oid for oid, (_, t, _) in self._signals_by_oid.items() if t < cutoff]
         for oid in stale:
             self._signals_by_oid.pop(oid, None)
 
@@ -661,7 +698,10 @@ class TradingEngine:
             live_oids = {
                 o.exchange_order_id for o in open_orders if o.exchange_order_id
             }
-            if not any(o in live_oids for o in entry.get("oids", [])):
+            if hasattr(self.exchange, "get_open_trigger_oids"):
+                live_oids |= set(self.exchange.get_open_trigger_oids(dex=dex))
+            tracked_oids = entry.get("oids", [])
+            if tracked_oids and not any(o in live_oids for o in tracked_oids):
                 self.logger.warning(
                     f"⚠️ TPSL pair on {coin} disappeared externally; re-arming"
                 )
