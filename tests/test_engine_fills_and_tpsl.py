@@ -252,3 +252,140 @@ def test_adapter_extracts_tpsl_oids_and_cancels_frontend_trigger_orders() -> Non
     assert adapter.get_last_tpsl_oids("BTC") == ["7001", "7002"]
     assert adapter.get_open_trigger_oids() == {"7001"}
     assert asyncio.run(adapter.cancel_order("7001")) is True
+
+
+def test_partial_and_rejected_tpsl_batches_retain_handles_and_recover() -> None:
+    fake_signing = types.ModuleType("hyperliquid.utils.signing")
+    fake_signing.OrderType = dict
+    sys.modules.setdefault("hyperliquid", types.ModuleType("hyperliquid"))
+    sys.modules.setdefault("hyperliquid.utils", types.ModuleType("hyperliquid.utils"))
+    sys.modules["hyperliquid.utils.signing"] = fake_signing
+
+    adapter = HyperliquidAdapter(private_key="0x" + "2" * 64, testnet=True)
+    adapter.is_connected = True
+    adapter.account_address = "0x" + "3" * 40
+    adapter._perp_sz_decimals[("", "BTC")] = 5
+
+    responses = [
+        # Attempt 1: TP accepted (8001), SL rejected -> mixed outcome!
+        {
+            "status": "ok",
+            "response": {
+                "data": {
+                    "statuses": [
+                        {"resting": {"oid": 8001}},
+                        {"error": "BadTriggerPx"},
+                    ]
+                }
+            },
+        },
+        # Attempt 2: Both legs rejected -> all-error outcome!
+        {
+            "status": "ok",
+            "response": {
+                "data": {
+                    "statuses": [
+                        {"error": "RateLimited"},
+                        {"error": "RateLimited"},
+                    ]
+                }
+            },
+        },
+        # Attempt 3: Recovery succeeds cleanly (8002, 8003)
+        {
+            "status": "ok",
+            "response": {
+                "data": {
+                    "statuses": [
+                        {"resting": {"oid": 8002}},
+                        {"resting": {"oid": 8003}},
+                    ]
+                }
+            },
+        },
+    ]
+    cancelled_oids: List[int] = []
+    live_triggers: Dict[int, Dict[str, Any]] = {}
+
+    class _MixedExchange:
+        def bulk_orders(self, requests: Any, grouping: Any = "na") -> Dict[str, Any]:
+            resp = responses.pop(0)
+            coin_name = requests[0]["coin"] if requests else "BTC"
+            for st in resp.get("response", {}).get("data", {}).get("statuses", []):
+                if isinstance(st, dict) and "resting" in st:
+                    oid = int(st["resting"]["oid"])
+                    live_triggers[oid] = {
+                        "oid": oid,
+                        "coin": coin_name,
+                        "isTrigger": True,
+                    }
+            return resp
+
+        def cancel(self, name: str, oid: int) -> Dict[str, Any]:
+            cancelled_oids.append(oid)
+            live_triggers.pop(oid, None)
+            return {"status": "ok", "response": {"data": {"statuses": ["success"]}}}
+
+    class _MixedInfo:
+        def open_orders(self, address: str, dex: str = "") -> List[Dict[str, Any]]:
+            return []
+
+        def frontend_open_orders(
+            self, address: str, dex: str = ""
+        ) -> List[Dict[str, Any]]:
+            return list(live_triggers.values())
+
+    adapter.exchange = _MixedExchange()
+    adapter.info = _MixedInfo()
+
+    async def _fake_positions(dex: Optional[str] = None) -> List[Position]:
+        return [
+            Position(
+                asset="BTC",
+                size=0.1,
+                entry_price=95000.0,
+                current_value=9500.0,
+                unrealized_pnl=0.0,
+                timestamp=1.0,
+                leverage=5.0,
+            )
+        ]
+
+    async def _fake_open_orders(dex: Optional[str] = None) -> List[Order]:
+        return []
+
+    adapter.get_positions = _fake_positions  # type: ignore[method-assign]
+    adapter.get_open_orders = _fake_open_orders  # type: ignore[method-assign]
+
+    engine = TradingEngine(
+        {
+            "log_level": "WARNING",
+            "risk_management": {
+                "tpsl_mode": "grouped",
+                "stop_loss_enabled": True,
+                "stop_loss_pct": 5.0,
+                "take_profit_enabled": True,
+                "take_profit_pct": 10.0,
+            },
+        }
+    )
+    engine.strategy = _RecordingStrategy()
+    engine.exchange = adapter
+    engine.running = True
+
+    # 1. Mixed partial batch records accepted leg 8001 & marks pending_recovery=True
+    asyncio.run(engine._maybe_arm_grouped_tpsl({"coin": "BTC", "dir": "Open Long"}))
+    assert engine._tpsl_oids["BTC"]["oids"] == ["8001"]
+    assert engine._tpsl_oids["BTC"]["pending_recovery"] is True
+
+    # 2. Recovery tick cancels half-armed leg 8001; all-leg rejection keeps BTC eligible for retry!
+    engine._last_fill_ts["BTC"] = 0.0
+    asyncio.run(engine._recover_orphaned_tpsl())
+    assert cancelled_oids == [8001]
+    assert engine._tpsl_oids["BTC"]["oids"] == []
+    assert engine._tpsl_oids["BTC"]["pending_recovery"] is True
+
+    # 3. Next recovery tick arms full pair [8002, 8003] and clears pending_recovery
+    asyncio.run(engine._recover_orphaned_tpsl())
+    assert engine._tpsl_oids["BTC"]["oids"] == ["8002", "8003"]
+    assert engine._tpsl_oids["BTC"]["pending_recovery"] is False

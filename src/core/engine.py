@@ -562,16 +562,41 @@ class TradingEngine:
             return
 
         # Cancel any prior trigger pair so size and prices reflect the new
-        # entry / position size after this partial.
+        # entry / position size after this partial. Keep any OID that failed
+        # to cancel and is still resting on the venue.
         prior = self._tpsl_oids.pop(coin, None)
-        if prior:
+        retained_oids: List[str] = []
+        if prior and prior.get("oids"):
+            prior_dex = prior.get("dex")
+            failed_cancels: List[str] = []
             for prior_oid in prior.get("oids", []):
                 try:
-                    await self.exchange.cancel_order(
-                        prior_oid, dex=prior.get("dex")
+                    cancelled_ok = await self.exchange.cancel_order(
+                        prior_oid, dex=prior_dex
                     )
+                    if not cancelled_ok:
+                        failed_cancels.append(prior_oid)
                 except Exception as e:
                     self.logger.debug(f"prior TPSL cancel skipped ({prior_oid}): {e}")
+                    failed_cancels.append(prior_oid)
+            if failed_cancels:
+                try:
+                    try:
+                        live_orders = await self.exchange.get_open_orders(dex=prior_dex)
+                    except TypeError:
+                        live_orders = await self.exchange.get_open_orders()
+                    still_live = {
+                        o.exchange_order_id
+                        for o in live_orders
+                        if o.exchange_order_id
+                    }
+                    if hasattr(self.exchange, "get_open_trigger_oids"):
+                        still_live |= set(
+                            self.exchange.get_open_trigger_oids(dex=prior_dex)
+                        )
+                    retained_oids = [o for o in failed_cancels if o in still_live]
+                except Exception:
+                    retained_oids = failed_cancels
 
         tp_price, sl_price = self._tpsl_prices(
             position.entry_price,
@@ -605,15 +630,30 @@ class TradingEngine:
                     for o in open_orders
                     if o.asset == coin and o.exchange_order_id
                 ]
+            combined_oids = list(dict.fromkeys(retained_oids + armed_oids))
             self._tpsl_oids[coin] = {
-                "oids": armed_oids,
+                "oids": combined_oids,
                 "dex": position.dex,
+                "pending_recovery": bool(retained_oids),
             }
             self.logger.info(
                 f"🎯 Armed grouped TP/SL on {coin}: "
                 f"tp={tp_price} sl={sl_price} sz={position.size}"
             )
         except Exception as e:
+            partial_oids: List[str] = []
+            if hasattr(self.exchange, "get_last_tpsl_oids"):
+                try:
+                    partial_oids = list(
+                        self.exchange.get_last_tpsl_oids(coin, dex=position.dex)
+                    )
+                except Exception:
+                    partial_oids = []
+            self._tpsl_oids[coin] = {
+                "oids": list(dict.fromkeys(retained_oids + partial_oids)),
+                "dex": position.dex,
+                "pending_recovery": True,
+            }
             self.logger.error(f"❌ Failed to arm grouped TP/SL on {coin}: {e}")
 
     async def _close_positions(self, signal: TradingSignal) -> None:
@@ -701,12 +741,16 @@ class TradingEngine:
             if hasattr(self.exchange, "get_open_trigger_oids"):
                 live_oids |= set(self.exchange.get_open_trigger_oids(dex=dex))
             tracked_oids = entry.get("oids", [])
-            if tracked_oids and not any(o in live_oids for o in tracked_oids):
+            is_pending = bool(entry.get("pending_recovery"))
+            is_missing = bool(tracked_oids) and not any(
+                o in live_oids for o in tracked_oids
+            )
+            if is_pending or is_missing:
                 self.logger.warning(
-                    f"⚠️ TPSL pair on {coin} disappeared externally; re-arming"
+                    f"⚠️ TPSL pair on {coin} {'pending retry' if is_pending else 'disappeared externally'}; re-arming"
                 )
-                self._tpsl_oids.pop(coin, None)
-                # Fake an "Open" fill payload to reuse the arming logic.
+                # Leave self._tpsl_oids[coin] intact so _maybe_arm_grouped_tpsl
+                # cancels any retained / partially accepted trigger legs first.
                 await self._maybe_arm_grouped_tpsl(
                     {
                         "coin": coin,
