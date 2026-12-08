@@ -87,6 +87,7 @@ class HyperliquidAdapter(ExchangeAdapter):
         self._perp_sz_decimals: Dict[tuple, int] = {}
         self._spot_sz_decimals: Dict[str, int] = {}
         self._known_dexes: List[str] = [""]  # "" = main
+        self._last_tpsl_oids: Dict[tuple, List[str]] = {}
 
     async def connect(self) -> bool:
         """Connect to Hyperliquid with smart endpoint routing"""
@@ -432,9 +433,70 @@ class HyperliquidAdapter(ExchangeAdapter):
             )
 
         result = self.exchange.bulk_orders(requests, grouping="positionTpsl")
+        resolved_dex = self._infer_dex_from_asset(asset, dex)
         if not (result and result.get("status") == "ok"):
+            self._last_tpsl_oids[(resolved_dex, asset)] = []
             raise RuntimeError(f"register_position_tpsl failed: {result}")
+        trigger_oids, errors = self._parse_bulk_order_outcomes(result)
+        # Persist any accepted leg OIDs before raising on partial/all-leg rejection
+        # so the engine can cancel half-armed triggers on recovery.
+        self._last_tpsl_oids[(resolved_dex, asset)] = trigger_oids
+        if errors:
+            raise RuntimeError(
+                f"register_position_tpsl order rejected ({len(errors)}/{len(requests)} legs): "
+                + "; ".join(errors)
+            )
         return True
+
+    @staticmethod
+    def _parse_bulk_order_outcomes(
+        result: Dict[str, Any],
+    ) -> tuple[List[str], List[str]]:
+        statuses = result.get("response", {}).get("data", {}).get("statuses", [])
+        oids: List[str] = []
+        errors: List[str] = []
+        for status_info in statuses:
+            if not isinstance(status_info, dict):
+                continue
+            if "error" in status_info:
+                errors.append(str(status_info["error"]))
+            elif "resting" in status_info and "oid" in status_info["resting"]:
+                oids.append(str(status_info["resting"]["oid"]))
+            elif "filled" in status_info and "oid" in status_info["filled"]:
+                oids.append(str(status_info["filled"]["oid"]))
+        return oids, errors
+
+    def get_last_tpsl_oids(
+        self, asset: str, dex: Optional[str] = None
+    ) -> List[str]:
+        resolved_dex = self._infer_dex_from_asset(asset, dex)
+        return list(self._last_tpsl_oids.get((resolved_dex, asset), []))
+
+    def get_open_trigger_oids(
+        self, dex: Optional[str] = None, *, raise_on_error: bool = False
+    ) -> set:
+        if not self.is_connected or not self.info:
+            if raise_on_error:
+                raise RuntimeError("Not connected to exchange")
+            return set()
+        resolved_dex = self._dex_arg(dex)
+        if hasattr(self.info, "frontend_open_orders"):
+            try:
+                raw = self.info.frontend_open_orders(
+                    self.account_address, dex=resolved_dex
+                )
+                return {
+                    str(o.get("oid"))
+                    for o in (raw or [])
+                    if isinstance(o, dict) and o.get("oid") is not None
+                }
+            except Exception:
+                if raise_on_error:
+                    raise
+                return set()
+        if raise_on_error:
+            raise RuntimeError("frontend_open_orders observation unavailable")
+        return set()
 
     def _build_trigger_request(
         self,
@@ -672,10 +734,19 @@ class HyperliquidAdapter(ExchangeAdapter):
             )
             target_order = None
 
-            for order in open_orders:
+            for order in open_orders or []:
                 if order.get("oid") == oid:
                     target_order = order
                     break
+
+            if not target_order and hasattr(self.info, "frontend_open_orders"):
+                frontend_orders = self.info.frontend_open_orders(
+                    self.account_address, dex=self._dex_arg(dex)
+                )
+                for order in frontend_orders or []:
+                    if order.get("oid") == oid:
+                        target_order = order
+                        break
 
             if not target_order:
                 print(f"❌ Order {exchange_order_id} not found in open orders")
@@ -767,7 +838,11 @@ class HyperliquidAdapter(ExchangeAdapter):
             raise RuntimeError(f"Failed to get market info for {asset}: {e}")
 
     async def get_open_orders(
-        self, dex: Optional[str] = None, all_dexes: bool = False
+        self,
+        dex: Optional[str] = None,
+        all_dexes: bool = False,
+        *,
+        raise_on_error: bool = False,
     ) -> List[Order]:
         """Get open orders.
 
@@ -777,6 +852,8 @@ class HyperliquidAdapter(ExchangeAdapter):
         sparingly — prefer narrowing via `dex=` for hot paths.
         """
         if not self.is_connected:
+            if raise_on_error:
+                raise RuntimeError("Not connected to exchange")
             return []
 
         try:
@@ -805,6 +882,8 @@ class HyperliquidAdapter(ExchangeAdapter):
             return orders
 
         except Exception as e:
+            if raise_on_error:
+                raise
             print(f"❌ Error getting open orders: {e}")
             return []
 
