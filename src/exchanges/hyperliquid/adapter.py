@@ -472,8 +472,12 @@ class HyperliquidAdapter(ExchangeAdapter):
         resolved_dex = self._infer_dex_from_asset(asset, dex)
         return list(self._last_tpsl_oids.get((resolved_dex, asset), []))
 
-    def get_open_trigger_oids(self, dex: Optional[str] = None) -> set:
+    def get_open_trigger_oids(
+        self, dex: Optional[str] = None, *, raise_on_error: bool = False
+    ) -> set:
         if not self.is_connected or not self.info:
+            if raise_on_error:
+                raise RuntimeError("Not connected to exchange")
             return set()
         resolved_dex = self._dex_arg(dex)
         if hasattr(self.info, "frontend_open_orders"):
@@ -487,7 +491,11 @@ class HyperliquidAdapter(ExchangeAdapter):
                     if isinstance(o, dict) and o.get("oid") is not None
                 }
             except Exception:
+                if raise_on_error:
+                    raise
                 return set()
+        if raise_on_error:
+            raise RuntimeError("frontend_open_orders observation unavailable")
         return set()
 
     def _build_trigger_request(
@@ -830,7 +838,11 @@ class HyperliquidAdapter(ExchangeAdapter):
             raise RuntimeError(f"Failed to get market info for {asset}: {e}")
 
     async def get_open_orders(
-        self, dex: Optional[str] = None, all_dexes: bool = False
+        self,
+        dex: Optional[str] = None,
+        all_dexes: bool = False,
+        *,
+        raise_on_error: bool = False,
     ) -> List[Order]:
         """Get open orders.
 
@@ -840,6 +852,8 @@ class HyperliquidAdapter(ExchangeAdapter):
         sparingly — prefer narrowing via `dex=` for hot paths.
         """
         if not self.is_connected:
+            if raise_on_error:
+                raise RuntimeError("Not connected to exchange")
             return []
 
         try:
@@ -868,6 +882,8 @@ class HyperliquidAdapter(ExchangeAdapter):
             return orders
 
         except Exception as e:
+            if raise_on_error:
+                raise
             print(f"❌ Error getting open orders: {e}")
             return []
 

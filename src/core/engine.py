@@ -582,18 +582,27 @@ class TradingEngine:
             if failed_cancels:
                 try:
                     try:
-                        live_orders = await self.exchange.get_open_orders(dex=prior_dex)
+                        live_orders = await self.exchange.get_open_orders(
+                            dex=prior_dex, raise_on_error=True
+                        )
                     except TypeError:
-                        live_orders = await self.exchange.get_open_orders()
+                        try:
+                            live_orders = await self.exchange.get_open_orders(dex=prior_dex)
+                        except TypeError:
+                            live_orders = await self.exchange.get_open_orders()
                     still_live = {
                         o.exchange_order_id
                         for o in live_orders
                         if o.exchange_order_id
                     }
                     if hasattr(self.exchange, "get_open_trigger_oids"):
-                        still_live |= set(
-                            self.exchange.get_open_trigger_oids(dex=prior_dex)
-                        )
+                        try:
+                            trig_oids = self.exchange.get_open_trigger_oids(
+                                dex=prior_dex, raise_on_error=True
+                            )
+                        except TypeError:
+                            trig_oids = self.exchange.get_open_trigger_oids(dex=prior_dex)
+                        still_live |= set(trig_oids)
                     retained_oids = [o for o in failed_cancels if o in still_live]
                 except Exception:
                     retained_oids = failed_cancels
@@ -727,7 +736,24 @@ class TradingEngine:
             dex = entry.get("dex")
             try:
                 positions = await self.exchange.get_positions(dex=dex)
-                open_orders = await self.exchange.get_open_orders(dex=dex)
+                try:
+                    open_orders = await self.exchange.get_open_orders(
+                        dex=dex, raise_on_error=True
+                    )
+                except TypeError:
+                    open_orders = await self.exchange.get_open_orders(dex=dex)
+                trigger_oids: set = set()
+                if hasattr(self.exchange, "get_open_trigger_oids"):
+                    try:
+                        trigger_oids = set(
+                            self.exchange.get_open_trigger_oids(
+                                dex=dex, raise_on_error=True
+                            )
+                        )
+                    except TypeError:
+                        trigger_oids = set(
+                            self.exchange.get_open_trigger_oids(dex=dex)
+                        )
             except Exception as e:
                 self.logger.debug(f"orphan-recovery skipped on {coin}: {e}")
                 continue
@@ -737,9 +763,7 @@ class TradingEngine:
                 continue
             live_oids = {
                 o.exchange_order_id for o in open_orders if o.exchange_order_id
-            }
-            if hasattr(self.exchange, "get_open_trigger_oids"):
-                live_oids |= set(self.exchange.get_open_trigger_oids(dex=dex))
+            } | trigger_oids
             tracked_oids = entry.get("oids", [])
             is_pending = bool(entry.get("pending_recovery"))
             is_missing = bool(tracked_oids) and not any(

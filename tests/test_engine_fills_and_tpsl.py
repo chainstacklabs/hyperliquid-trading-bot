@@ -389,3 +389,32 @@ def test_partial_and_rejected_tpsl_batches_retain_handles_and_recover() -> None:
     asyncio.run(engine._recover_orphaned_tpsl())
     assert engine._tpsl_oids["BTC"]["oids"] == ["8002", "8003"]
     assert engine._tpsl_oids["BTC"]["pending_recovery"] is False
+
+    # 4. If cancel fails AND frontend_open_orders liveness lookup errors, retain failed OIDs & keep pending_recovery=True
+    responses.append(
+        {
+            "status": "ok",
+            "response": {
+                "data": {
+                    "statuses": [
+                        {"resting": {"oid": 8004}},
+                        {"resting": {"oid": 8005}},
+                    ]
+                }
+            },
+        }
+    )
+
+    class _FlakyLivenessInfo:
+        def open_orders(self, address: str, dex: str = "") -> List[Dict[str, Any]]:
+            return []
+
+        def frontend_open_orders(
+            self, address: str, dex: str = ""
+        ) -> List[Dict[str, Any]]:
+            raise RuntimeError("frontendOpenOrders 503")
+
+    adapter.info = _FlakyLivenessInfo()
+    asyncio.run(engine._maybe_arm_grouped_tpsl({"coin": "BTC", "dir": "Open Long"}))
+    assert engine._tpsl_oids["BTC"]["oids"] == ["8002", "8003", "8004", "8005"]
+    assert engine._tpsl_oids["BTC"]["pending_recovery"] is True
