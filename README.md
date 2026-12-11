@@ -6,6 +6,10 @@ This project is under active development. Feel free to submit questions, suggest
 
 You're welcome to use the best docs on Hyperliquid API via [Chainstack Developer Portal MCP server](https://docs.chainstack.com/docs/developer-portal-mcp-server?utm_source=github&utm_medium=referral&utm_campaign=hyperliquid-trading-bot).
 
+> **Also by Chainstack**
+> - [**hyperliquid-hip-4**](https://github.com/chainstacklabs/hyperliquid-hip-4) — examples and a market-maker bot for Hyperliquid's outcome markets.
+> - [**polyclaw**](https://github.com/chainstacklabs/polyclaw) — agent skill for trading Polymarket prediction markets from chat.
+
 ## 🚀 Quick start
 
 ### **Prerequisites**
