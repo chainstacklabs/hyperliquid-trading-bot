@@ -5,7 +5,7 @@ description = "Extensible trading bot for Hyperliquid DEX"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "hyperliquid-python-sdk==0.24.0",
+    "hyperliquid-python-sdk==0.24.1",
     "eth-account~=0.13.7",
     "pyyaml~=6.0",
     "typing-extensions>=4.0",
@@ -26,3 +26,7 @@ dev = [
     "isort",
     "mypy",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
