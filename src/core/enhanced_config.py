@@ -332,8 +332,22 @@ class EnhancedBotConfig:
                 f"balance_reserve_pct ({self.grid.position_sizing.auto.balance_reserve_pct}%)"
             )
 
+        self.resolve_dex()
+
         # Validate private key configuration (security checks)
         self._validate_private_keys()
+
+    def resolve_dex(self) -> Optional[str]:
+        """Return the HIP-3 dex the bot trades on, or None for the main perp dex"""
+        symbol = self.grid.symbol
+        prefix = symbol.split(":", 1)[0] if ":" in symbol else None
+        for dex in (self.exchange.dex, self.grid.dex):
+            if dex and dex != prefix:
+                raise ValueError(
+                    f"dex {dex!r} does not match symbol {symbol!r}; "
+                    f"HIP-3 symbols look like 'xyz:NVDA'"
+                )
+        return prefix
 
     def _validate_private_keys(self) -> None:
         """Validate private key configuration and issue security warnings"""

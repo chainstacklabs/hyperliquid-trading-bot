@@ -105,6 +105,8 @@ class GridTradingBot:
             "exchange": {
                 "type": self.config.exchange.type,
                 "testnet": self.config.exchange.testnet,
+                "dex": self.config.resolve_dex(),
+                "account_address": self.config.exchange.account_address,
             },
             "strategy": {
                 "type": "basic_grid",  # Default to basic grid

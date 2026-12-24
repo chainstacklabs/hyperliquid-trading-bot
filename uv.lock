@@ -518,7 +518,7 @@ wheels = [
 
 [[package]]
 name = "hyperliquid-python-sdk"
-version = "0.24.0"
+version = "0.24.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "eth-account" },
@@ -527,9 +527,9 @@ dependencies = [
     { name = "requests" },
     { name = "websocket-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d5/b2/9cd579de770c5746c4b3855b2a77858c657eafd9f26494707aca3dde7fed/hyperliquid_python_sdk-0.24.0.tar.gz", hash = "sha256:b3fba7c53f4faee41578df4ee19471393866a4a188e38d1fd05a0217b7a74868", size = 25457, upload-time = "2026-06-04T19:47:26.76Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/a4/8fd3abe88c676072115cbfe2c39c8e35bfbdcf80a3aae5d02921c354d82c/hyperliquid_python_sdk-0.24.1.tar.gz", hash = "sha256:6e2691c7b00977d607cf7fe1d41187aaf20d4904dbd3cd4d5a379cade91a4f01", size = 25461, upload-time = "2026-11-25T18:30:31.936Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/59/fe/6e869c47b361b4992885991c0063ba92cb10747523ea0a4cca6f74240d1e/hyperliquid_python_sdk-0.24.0-py3-none-any.whl", hash = "sha256:f472dd4f6d8ef0e66182c7627276400462c86fbc0929eb5b63feda3ae45605f6", size = 24816, upload-time = "2026-06-04T19:47:25.42Z" },
+    { url = "https://files.pythonhosted.org/packages/25/81/db7a5c948e8070656860b6e04c77e5c8ccf38a1c6e5339c564d9524c3f28/hyperliquid_python_sdk-0.24.1-py3-none-any.whl", hash = "sha256:72c23a7bec967f31d4091e120693199549bbadbe4197dd2716906bb407b99552", size = 24834, upload-time = "2026-11-25T18:30:30.954Z" },
 ]
 
 [[package]]
@@ -564,7 +564,7 @@ requires-dist = [
     { name = "black", marker = "extra == 'dev'" },
     { name = "eth-account", specifier = "~=0.13.7" },
     { name = "httpx", specifier = "~=0.28.1" },
-    { name = "hyperliquid-python-sdk", specifier = "==0.24.0" },
+    { name = "hyperliquid-python-sdk", specifier = "==0.24.1" },
     { name = "isort", marker = "extra == 'dev'" },
     { name = "mypy", marker = "extra == 'dev'" },
     { name = "psutil", specifier = "~=7.0" },

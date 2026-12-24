@@ -1,0 +1,71 @@
+# CONSERVATIVE STOCK PERP GRID on trade.xyz (HIP-3 dex "xyz"):
+# - Same settings as btc_conservative.yaml, trading NVIDIA instead of BTC
+# - Inactive by default: pass this file to run_bot.py to run it
+# - Stock prices can gap when the underlying market reopens
+
+name: "xyz_nvda_conservative"
+active: false  # Options: true/false - Enable/disable this trading strategy
+
+exchange:
+  type: "hyperliquid"  # Exchange type (options: "hyperliquid", "hl")
+  testnet: true        # Options: true/false - Use testnet for development
+  # dex: "xyz"         # Optional. HIP-3 perp dex, inferred from the symbol
+                       # prefix ("xyz:NVDA" -> "xyz"). If set, it must match.
+  # account_address: "0x..."  # Optional master address when the private key
+                              # is an agent / API wallet. Falls back to
+                              # TESTNET_WALLET_ADDRESS / MAINNET_WALLET_ADDRESS
+                              # env vars, or the signer's own address.
+
+account:
+  max_allocation_pct: 10.0  # Uses only 10% of total account (range: 1-100%)
+
+grid:
+  symbol: "xyz:NVDA"  # "<dex>:<coin>", e.g. "xyz:GOLD", "xyz:SP500"
+  levels: 10       # Number of buy/sell orders
+  
+  price_range:
+    # Mode options:
+    # - "auto": Calculate range automatically from current price
+    # - "manual": Set fixed upper/lower price bounds
+    mode: "auto"
+    auto:
+      range_pct: 5.0  # ±5% from center price (conservative: 3-8%, aggressive: 10-20%)
+    # manual:  # Only used when mode is "manual"
+    #   upper_price: 45000.0
+    #   lower_price: 35000.0
+
+risk_management:
+  # Stop Loss: Automatically close positions when loss exceeds threshold
+  stop_loss_enabled: false        # Options: true/false - Enable automatic stop loss
+  stop_loss_pct: 8.0             # Percentage loss before closing position (range: 1-20%)
+
+  # Take Profit: Automatically close positions when profit exceeds threshold
+  take_profit_enabled: false      # Options: true/false - Enable automatic take profit
+  take_profit_pct: 25.0          # Percentage profit before closing position (range: 5-100%)
+
+  # tpsl_mode: how stop_loss / take_profit are enforced.
+  #   "polling" (default): engine polls unrealized_pnl per price tick and
+  #                        emits a CLOSE signal when the threshold is crossed.
+  #   "grouped":           SDK 0.21+ positionTpsl. At fill time the adapter
+  #                        registers a paired TP/SL trigger pair (reduce-only
+  #                        market) sized to fully close the position. The
+  #                        matching engine fires whichever leg hits first; no
+  #                        polling, no race.
+  tpsl_mode: "polling"
+  
+  # Account Protection: Portfolio-level risk controls
+  max_drawdown_pct: 15.0         # Stop all trading if account drawdown exceeds % (range: 5-50%)
+  max_position_size_pct: 40.0    # Maximum position size as % of account (range: 10-100%)
+  
+  rebalance:
+    # Rebalance threshold: when to recreate the grid
+    # Lower values = more frequent rebalancing = higher fees but tighter control
+    price_move_threshold_pct: 12.0  # Rebalance if price moves >12% outside range
+
+monitoring:
+  # Log level options (from most to least verbose):
+  # - "DEBUG": All messages, detailed execution info, good for troubleshooting
+  # - "INFO": Important events, order placements, strategy changes (recommended)
+  # - "WARNING": Only warnings and errors, minimal output
+  # - "ERROR": Only critical errors that stop execution
+  log_level: "INFO"

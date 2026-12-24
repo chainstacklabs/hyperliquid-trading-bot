@@ -131,7 +131,10 @@ class HyperliquidAdapter(ExchangeAdapter):
             else:
                 self.info = primary_info
             self.exchange = Exchange(
-                wallet, exchange_base_url, account_address=self.account_address
+                wallet,
+                exchange_base_url,
+                account_address=self.account_address,
+                perp_dexs=["", self.dex] if self.dex else None,
             )
 
             self._load_asset_metadata()
