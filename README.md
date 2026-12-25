@@ -101,7 +101,7 @@ The bot also trades HIP-3 perps, which are markets that third parties deploy on 
 
 ```yaml
 grid:
-  symbol: "xyz:NVDA"  # or "xyz:GOLD", "xyz:SP500"
+  symbol: "xyz:NVDA"  # or "xyz:GOLD", "xyz:XYZ100"
 ```
 
 A ready-made example is in `bots/xyz_nvda_conservative.yaml`:
@@ -111,6 +111,8 @@ uv run src/run_bot.py bots/xyz_nvda_conservative.yaml
 ```
 
 Accounts in standard mode keep a separate balance for each perp dex, so move USDC to the `xyz` dex before trading.
+
+Use a separate account or subaccount for the bot. On shutdown and when it rebalances, it cancels every open order the account has on that dex, including orders you placed yourself. Stop-loss and take-profit settings in the YAML have no effect yet.
 
 ## 📚 Learning examples
 
