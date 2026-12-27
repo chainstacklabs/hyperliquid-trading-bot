@@ -44,6 +44,7 @@ class TradingEngine:
 
     def __init__(self, config: Dict[str, Any]):
         self.config = config
+        self._symbol = config.get("strategy", {}).get("symbol", "BTC")
         self.running = False
 
         # Core components
@@ -59,7 +60,7 @@ class TradingEngine:
         # correlate userFills back to the strategy. Periodically swept so
         # never-filled cancelled orders don't leak.
         self._signals_by_oid: Dict[str, Tuple[TradingSignal, float]] = {}
-        # asset -> {"oids": [...], "dex": str}. Tracks the trigger pair we
+        # asset -> {"oids": [...], "dex": str, "armed": bool}. Tracks the trigger pair we
         # registered and the dex it lives on. Used to (a) cancel-and-rearm on
         # partial-fill, and (b) detect external cancellation so we can re-arm.
         # Storing the dex avoids paying the cost of an all-dexes scan during
@@ -197,8 +198,9 @@ class TradingEngine:
         self.logger.info("🎬 Trading engine started")
 
         # Subscribe to market data for strategy asset
-        asset = self.config.get("strategy", {}).get("symbol", "BTC")
-        await self.market_data.subscribe_price_updates(asset, self._handle_price_update)
+        await self.market_data.subscribe_price_updates(
+            self._symbol, self._handle_price_update
+        )
 
         # Subscribe to real fill events; on_trade_executed now fires when the
         # matching engine actually fills, not when an oid comes back from
@@ -314,8 +316,11 @@ class TradingEngine:
 
             # Evaluate risk events
             market_data_dict = {market_data.asset: market_data}
+            own_positions = [
+                p for p in self.current_positions if p.asset == self._symbol
+            ]
             risk_events = self.risk_manager.evaluate_risks(
-                self.current_positions, market_data_dict, account_metrics
+                own_positions, market_data_dict, account_metrics
             )
 
             # Handle risk events
@@ -438,8 +443,8 @@ class TradingEngine:
 
         Each fill carries: coin, oid, side, sz, px, dir ("Open Long"/
         "Close Long"/"Open Short"/"Close Short"), startPosition, hash, time,
-        fee. We notify the strategy and, on opening fills with grouped
-        tpsl_mode, arm a paired TP/SL via the adapter.
+        fee. We notify the strategy and, with grouped tpsl_mode, re-arm the
+        paired TP/SL to match the new position size.
         """
         if not self.running or not self.strategy or not self.exchange:
             return
@@ -469,11 +474,7 @@ class TradingEngine:
                 coin = fill.get("coin")
                 if coin:
                     self._last_fill_ts[coin] = time.time()
-                direction = fill.get("dir") or ""
-                if "Open" in direction:
-                    await self._maybe_arm_grouped_tpsl(fill)
-                elif "Close" in direction:
-                    self._tpsl_oids.pop(coin, None)
+                await self._maybe_arm_grouped_tpsl(fill)
             except Exception as e:
                 self.logger.error(
                     f"❌ Error handling fill {fill}: {e}"
@@ -514,22 +515,19 @@ class TradingEngine:
     async def _maybe_arm_grouped_tpsl(self, fill: Dict[str, Any]) -> None:
         """Place paired TP/SL trigger orders for the live position.
 
-        Re-arms on every "Open" fill against the *current* position size so
-        partial fills don't leave added size unprotected. Cancels the prior
+        Re-arms on every fill against the *current* position size so added
+        size is protected and partial closes don't leave stale triggers. Cancels the prior
         trigger pair before placing the new one. No-op when the asset isn't
-        actually open or grouped tpsl_mode isn't enabled.
+        the bot's own market, isn't actually open, or grouped tpsl_mode isn't
+        enabled. A failed attempt stays recorded as not armed, so
+        `_recover_orphaned_tpsl` retries it.
         """
         risk_cfg = self.config.get("risk_management", {})
         if risk_cfg.get("tpsl_mode", "polling") != "grouped":
             return
 
         coin = fill.get("coin")
-        if not coin:
-            return
-
-        positions = await self.exchange.get_positions()
-        position = next((p for p in positions if p.asset == coin), None)
-        if position is None or position.size == 0:
+        if coin != self._symbol:
             return
 
         sl_pct = risk_cfg.get("stop_loss_pct") if risk_cfg.get("stop_loss_enabled") else None
@@ -537,47 +535,67 @@ class TradingEngine:
         if sl_pct is None and tp_pct is None:
             return
 
-        # Cancel any prior trigger pair so size and prices reflect the new
-        # entry / position size after this partial.
-        prior = self._tpsl_oids.pop(coin, None)
-        if prior:
-            for prior_oid in prior.get("oids", []):
-                try:
-                    await self.exchange.cancel_order(
-                        prior_oid, dex=prior.get("dex")
-                    )
-                except Exception as e:
-                    self.logger.debug(f"prior TPSL cancel skipped ({prior_oid}): {e}")
-
-        tp_price, sl_price = self._tpsl_prices(
-            position.entry_price,
-            position.size > 0,
-            tp_pct,
-            sl_pct,
-            leverage=position.leverage,
-        )
+        entry = self._tpsl_oids.setdefault(coin, {"oids": [], "dex": None})
+        entry["armed"] = False
+        prior_oids = set(entry["oids"])
 
         try:
-            await self.exchange.register_position_tpsl(
-                coin, position.size, tp_price=tp_price, sl_price=sl_price
-            )
-            # Re-read open orders to capture the freshly placed trigger oids
-            # so we can cancel-and-rearm or detect external cancellation.
-            open_orders = await self.exchange.get_open_orders(dex=position.dex)
-            self._tpsl_oids[coin] = {
-                "oids": [
-                    o.exchange_order_id
-                    for o in open_orders
-                    if o.asset == coin and o.exchange_order_id
-                ],
-                "dex": position.dex,
+            positions = await self.exchange.get_positions(raise_on_error=True)
+            position = next((p for p in positions if p.asset == coin), None)
+            if position is None or position.size == 0:
+                self._tpsl_oids.pop(coin, None)
+                return
+            entry["dex"] = position.dex
+
+            # Snapshot before cancelling anything: if this read fails, the
+            # prior trigger pair stays in place.
+            existing_oids = {
+                o.exchange_order_id
+                for o in await self.exchange.get_open_orders(
+                    dex=position.dex, raise_on_error=True
+                )
             }
+
+            # Cancel any prior trigger pair so size and prices reflect the new
+            # entry / position size after this partial.
+            for prior_oid in prior_oids & existing_oids:
+                await self.exchange.cancel_order(prior_oid, dex=position.dex)
+
+            tp_price, sl_price = self._tpsl_prices(
+                position.entry_price,
+                position.size > 0,
+                tp_pct,
+                sl_pct,
+                leverage=position.leverage,
+            )
+
+            try:
+                await self.exchange.register_position_tpsl(
+                    coin, position.size, tp_price=tp_price, sl_price=sl_price
+                )
+                entry["armed"] = True
+            finally:
+                # Track the new triggers, plus any prior ones that survived
+                # cancellation, even when only one leg was accepted.
+                entry["oids"] = [
+                    o.exchange_order_id
+                    for o in await self.exchange.get_open_orders(
+                        dex=position.dex, raise_on_error=True
+                    )
+                    if o.asset == coin
+                    and (
+                        o.exchange_order_id in prior_oids
+                        or o.exchange_order_id not in existing_oids
+                    )
+                ]
             self.logger.info(
                 f"🎯 Armed grouped TP/SL on {coin}: "
                 f"tp={tp_price} sl={sl_price} sz={position.size}"
             )
         except Exception as e:
-            self.logger.error(f"❌ Failed to arm grouped TP/SL on {coin}: {e}")
+            self.logger.error(
+                f"❌ Failed to arm grouped TP/SL on {coin}, will retry: {e}"
+            )
 
     async def _close_positions(self, signal: TradingSignal) -> None:
         """Close positions (e.g., cancel all orders for rebalancing)"""
@@ -649,8 +667,12 @@ class TradingEngine:
                 continue
             dex = entry.get("dex")
             try:
-                positions = await self.exchange.get_positions(dex=dex)
-                open_orders = await self.exchange.get_open_orders(dex=dex)
+                positions = await self.exchange.get_positions(
+                    dex=dex, raise_on_error=True
+                )
+                open_orders = await self.exchange.get_open_orders(
+                    dex=dex, raise_on_error=True
+                )
             except Exception as e:
                 self.logger.debug(f"orphan-recovery skipped on {coin}: {e}")
                 continue
@@ -661,11 +683,11 @@ class TradingEngine:
             live_oids = {
                 o.exchange_order_id for o in open_orders if o.exchange_order_id
             }
-            if not any(o in live_oids for o in entry.get("oids", [])):
+            oids = set(entry.get("oids", []))
+            if not entry.get("armed") or not oids or not oids <= live_oids:
                 self.logger.warning(
-                    f"⚠️ TPSL pair on {coin} disappeared externally; re-arming"
+                    f"⚠️ TPSL pair on {coin} is missing or incomplete; re-arming"
                 )
-                self._tpsl_oids.pop(coin, None)
                 # Fake an "Open" fill payload to reuse the arming logic.
                 await self._maybe_arm_grouped_tpsl(
                     {

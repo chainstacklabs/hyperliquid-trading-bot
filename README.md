@@ -95,6 +95,25 @@ monitoring:
   log_level: "INFO"       # DEBUG/INFO/WARNING/ERROR
 ```
 
+### **Stocks and commodities**
+
+The bot also trades HIP-3 perps, which are markets that third parties deploy on Hyperliquid. For example, [trade.xyz](https://trade.xyz) lists stocks, indices, and commodities under the `xyz` prefix. Set `symbol` to the prefixed name:
+
+```yaml
+grid:
+  symbol: "xyz:NVDA"  # or "xyz:GOLD", "xyz:XYZ100"
+```
+
+A ready-made example is in `bots/xyz_nvda_conservative.yaml`:
+
+```bash
+uv run src/run_bot.py bots/xyz_nvda_conservative.yaml
+```
+
+Accounts in standard mode keep a separate balance for each perp dex, so move USDC to the `xyz` dex before trading.
+
+Use a separate account or subaccount for the bot. On shutdown and when it rebalances, it cancels every open order the account has on that dex, including orders you placed yourself.
+
 ## 📚 Learning examples
 
 Master the Hyperliquid API with standalone educational scripts:
@@ -121,8 +140,8 @@ uv run learning_examples/01_websockets/realtime_prices.py
 The bot includes automated risk management and position exit features:
 
 **Position-level exits:**
-- **Stop loss**: Automatically close positions when loss exceeds configured percentage (1-20%)
-- **Take profit**: Automatically close positions when profit exceeds configured percentage (5-100%)
+- **Stop loss**: Automatically close positions when loss exceeds configured percentage of position margin (1-20%)
+- **Take profit**: Automatically close positions when profit exceeds configured percentage of position margin (5-100%)
 
 **Account-level protection:**
 - **Max drawdown**: Stop all trading when account-level losses exceed threshold (5-50%)
@@ -149,6 +168,9 @@ uv run <command>     # Run commands in virtual environment
 All components are tested against Hyperliquid testnet:
 
 ```bash
+# Run unit tests
+uv run --extra test pytest
+
 # Test learning examples
 uv run learning_examples/04_trading/place_limit_order.py
 
