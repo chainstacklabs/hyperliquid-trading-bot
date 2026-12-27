@@ -291,7 +291,9 @@ class TradingEngine:
 
             # Execute signals
             for signal in signals:
-                await self._execute_signal(signal)
+                executed = await self._execute_signal(signal)
+                if not executed and signal.signal_type == SignalType.CLOSE:
+                    break
 
         except Exception as e:
             self.logger.error(f"❌ Error handling price update: {e}")
@@ -385,20 +387,22 @@ class TradingEngine:
                 f"❌ Error executing risk action for {event.rule_name}: {e}"
             )
 
-    async def _execute_signal(self, signal: TradingSignal) -> None:
-        """Execute a trading signal"""
+    async def _execute_signal(self, signal: TradingSignal) -> bool:
+        """Execute a trading signal. Returns False if it failed."""
 
         try:
             if signal.signal_type in [SignalType.BUY, SignalType.SELL]:
                 await self._place_order(signal)
             elif signal.signal_type == SignalType.CLOSE:
                 await self._close_positions(signal)
+            return True
 
         except Exception as e:
             self.logger.error(f"❌ Error executing signal: {e}")
             # Notify strategy of error
             if self.strategy:
                 self.strategy.on_error(e, {"signal": signal})
+            return False
 
     async def _place_order(self, signal: TradingSignal) -> None:
         """Place an order based on trading signal"""
@@ -603,6 +607,16 @@ class TradingEngine:
         if signal.metadata.get("action") == "cancel_all":
             cancelled = await self.exchange.cancel_all_orders()
             self.logger.info(f"🗑️ Cancelled {cancelled} orders for rebalancing")
+            remaining = [
+                o
+                for o in await self.exchange.get_open_orders(raise_on_error=True)
+                if o.asset == self._symbol
+            ]
+            if remaining:
+                raise RuntimeError(
+                    f"{len(remaining)} {self._symbol} orders are still open; "
+                    f"new grid not placed, will retry"
+                )
 
     async def _trading_loop(self) -> None:
         """Main trading loop for periodic tasks"""
