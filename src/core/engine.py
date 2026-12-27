@@ -558,6 +558,10 @@ class TradingEngine:
         )
 
         try:
+            existing_oids = {
+                o.exchange_order_id
+                for o in await self.exchange.get_open_orders(dex=position.dex)
+            }
             await self.exchange.register_position_tpsl(
                 coin, position.size, tp_price=tp_price, sl_price=sl_price
             )
@@ -568,7 +572,9 @@ class TradingEngine:
                 "oids": [
                     o.exchange_order_id
                     for o in open_orders
-                    if o.asset == coin and o.exchange_order_id
+                    if o.asset == coin
+                    and o.exchange_order_id
+                    and o.exchange_order_id not in existing_oids
                 ],
                 "dex": position.dex,
             }

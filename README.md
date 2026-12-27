@@ -112,7 +112,7 @@ uv run src/run_bot.py bots/xyz_nvda_conservative.yaml
 
 Accounts in standard mode keep a separate balance for each perp dex, so move USDC to the `xyz` dex before trading.
 
-Use a separate account or subaccount for the bot. On shutdown and when it rebalances, it cancels every open order the account has on that dex, including orders you placed yourself. Stop-loss and take-profit settings in the YAML have no effect yet.
+Use a separate account or subaccount for the bot. On shutdown and when it rebalances, it cancels every open order the account has on that dex, including orders you placed yourself.
 
 ## 📚 Learning examples
 
@@ -140,8 +140,8 @@ uv run learning_examples/01_websockets/realtime_prices.py
 The bot includes automated risk management and position exit features:
 
 **Position-level exits:**
-- **Stop loss**: Automatically close positions when loss exceeds configured percentage (1-20%)
-- **Take profit**: Automatically close positions when profit exceeds configured percentage (5-100%)
+- **Stop loss**: Automatically close positions when loss exceeds configured percentage of position margin (1-20%)
+- **Take profit**: Automatically close positions when profit exceeds configured percentage of position margin (5-100%)
 
 **Account-level protection:**
 - **Max drawdown**: Stop all trading when account-level losses exceed threshold (5-50%)

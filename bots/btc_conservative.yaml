@@ -27,13 +27,13 @@ grid:
   price_range:
     # Mode options:
     # - "auto": Calculate range automatically from current price
-    # - "manual": Set fixed upper/lower price bounds
+    # - "manual": Set fixed min/max price bounds
     mode: "auto"
     auto:
       range_pct: 5.0  # ±5% from center price (conservative: 3-8%, aggressive: 10-20%)
     # manual:  # Only used when mode is "manual"
-    #   upper_price: 45000.0
-    #   lower_price: 35000.0
+    #   min: 35000.0
+    #   max: 45000.0
 
 risk_management:
   # Stop Loss: Automatically close positions when loss exceeds threshold

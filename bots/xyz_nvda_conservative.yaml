@@ -25,14 +25,43 @@ grid:
   levels: 10       # Number of buy/sell orders
 
   price_range:
-    mode: "auto"  # Range is calculated from the current price
+    # Mode options:
+    # - "auto": Calculate range automatically from current price
+    # - "manual": Set fixed min/max price bounds
+    mode: "auto"
     auto:
       range_pct: 5.0  # ±5% from center price (conservative: 3-8%, aggressive: 10-20%)
+    # manual:  # Only used when mode is "manual"
+    #   min: 290.0
+    #   max: 320.0
 
 risk_management:
-  # run_bot.py applies only the rebalance threshold from this section. Stop loss,
-  # take profit, and custom risk limits have no effect yet. The built-in limits
-  # are 15% drawdown and 30% of account value per position.
+  # Stop loss and take profit are percentages of position margin, not of price.
+  # At 20x leverage an 8% stop loss closes after a 0.4% price move. The bot uses
+  # the leverage already set on your account for this market.
+
+  # Stop Loss: Automatically close positions when loss exceeds threshold
+  stop_loss_enabled: false        # Options: true/false - Enable automatic stop loss
+  stop_loss_pct: 8.0             # Percentage loss before closing position (range: 1-20%)
+
+  # Take Profit: Automatically close positions when profit exceeds threshold
+  take_profit_enabled: false      # Options: true/false - Enable automatic take profit
+  take_profit_pct: 25.0          # Percentage profit before closing position (range: 5-100%)
+
+  # tpsl_mode: how stop_loss / take_profit are enforced.
+  #   "polling" (default): engine polls unrealized_pnl per price tick and
+  #                        emits a CLOSE signal when the threshold is crossed.
+  #   "grouped":           SDK 0.21+ positionTpsl. At fill time the adapter
+  #                        registers a paired TP/SL trigger pair (reduce-only
+  #                        market) sized to fully close the position. The
+  #                        matching engine fires whichever leg hits first; no
+  #                        polling, no race.
+  tpsl_mode: "polling"
+
+  # Account Protection: Portfolio-level risk controls
+  max_drawdown_pct: 15.0         # Stop all trading if account drawdown exceeds % (range: 5-50%)
+  max_position_size_pct: 40.0    # Maximum position size as % of account (range: 10-100%)
+
   rebalance:
     # Rebalance threshold: when to recreate the grid
     # Lower values = more frequent rebalancing = higher fees but tighter control

@@ -11,6 +11,7 @@ import argparse
 import sys
 import os
 import signal
+from dataclasses import asdict
 from pathlib import Path
 import yaml
 from typing import Optional
@@ -101,6 +102,9 @@ class GridTradingBot:
             self.config.account.max_allocation_pct / 100.0
         )
 
+        price_range = self.config.grid.price_range
+        manual_range = price_range.manual if price_range.mode == "manual" else None
+
         return {
             "exchange": {
                 "type": self.config.exchange.type,
@@ -112,10 +116,13 @@ class GridTradingBot:
                 "type": "basic_grid",  # Default to basic grid
                 "symbol": self.config.grid.symbol,
                 "levels": self.config.grid.levels,
-                "range_pct": self.config.grid.price_range.auto.range_pct,
+                "range_pct": price_range.auto.range_pct,
+                "min_price": manual_range.min if manual_range else None,
+                "max_price": manual_range.max if manual_range else None,
                 "total_allocation": total_allocation_usd,
                 "rebalance_threshold_pct": self.config.risk_management.rebalance.price_move_threshold_pct,
             },
+            "risk_management": asdict(self.config.risk_management),
             "bot_config": {
                 # Pass through the entire config so KeyManager can look for bot-specific keys
                 "name": self.config.name,
