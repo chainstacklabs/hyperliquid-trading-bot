@@ -1,11 +1,11 @@
 import asyncio
 
+from eth_account import Account
 from hyperliquid.api import API
 
 from exchanges.hyperliquid.adapter import HyperliquidAdapter
 from interfaces.exchange import Order, OrderSide, OrderType
 
-KEY = "0x" + "01" * 32
 NVDA_ASSET_ID = 110_001
 
 
@@ -25,7 +25,7 @@ def test_order_uses_the_hip3_asset_id(monkeypatch):
         }[payload["type"]]
 
     monkeypatch.setattr(API, "post", post)
-    adapter = HyperliquidAdapter(KEY, testnet=True, dex="xyz")
+    adapter = HyperliquidAdapter(Account.create().key.hex(), testnet=True, dex="xyz")
     assert asyncio.run(adapter.connect())
     order = Order(
         id="1", asset="xyz:NVDA", side=OrderSide.BUY, size=1, order_type=OrderType.LIMIT, price=200.0

@@ -6,6 +6,7 @@ All assumptions are explicit and user-configurable.
 No magic numbers hidden from users.
 """
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, Any, Optional, Literal, Union
 from enum import Enum
@@ -65,6 +66,8 @@ class ManualPriceRangeConfig:
 
     def validate(self) -> None:
         """Validate manual price range"""
+        if not (math.isfinite(self.min) and math.isfinite(self.max)):
+            raise ValueError("min and max price must be finite numbers")
         if self.min >= self.max:
             raise ValueError("min price must be less than max price")
         if self.min <= 0 or self.max <= 0:

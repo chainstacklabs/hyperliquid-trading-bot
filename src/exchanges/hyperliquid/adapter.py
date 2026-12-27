@@ -437,7 +437,16 @@ class HyperliquidAdapter(ExchangeAdapter):
         result = self.exchange.bulk_orders(requests, grouping="positionTpsl")
         if not (result and result.get("status") == "ok"):
             raise RuntimeError(f"register_position_tpsl failed: {result}")
+        errors = self._order_errors(result)
+        if errors:
+            raise RuntimeError(f"register_position_tpsl rejected: {errors}")
         return True
+
+    @staticmethod
+    def _order_errors(result: Dict[str, Any]) -> List[str]:
+        """Return the per-order errors inside an "ok" exchange response."""
+        statuses = result.get("response", {}).get("data", {}).get("statuses", [])
+        return [s["error"] for s in statuses if isinstance(s, dict) and "error" in s]
 
     def _build_trigger_request(
         self,
@@ -770,7 +779,10 @@ class HyperliquidAdapter(ExchangeAdapter):
             raise RuntimeError(f"Failed to get market info for {asset}: {e}")
 
     async def get_open_orders(
-        self, dex: Optional[str] = None, all_dexes: bool = False
+        self,
+        dex: Optional[str] = None,
+        all_dexes: bool = False,
+        raise_on_error: bool = False,
     ) -> List[Order]:
         """Get open orders.
 
@@ -778,6 +790,7 @@ class HyperliquidAdapter(ExchangeAdapter):
         `all_dexes=True` aggregates across every known HIP-3 dex; with 200+
         dexes on mainnet this issues one Info request per dex serially. Use
         sparingly — prefer narrowing via `dex=` for hot paths.
+        `raise_on_error=True` raises on a failed read instead of returning [].
         """
         if not self.is_connected:
             return []
@@ -808,6 +821,8 @@ class HyperliquidAdapter(ExchangeAdapter):
             return orders
 
         except Exception as e:
+            if raise_on_error:
+                raise
             print(f"❌ Error getting open orders: {e}")
             return []
 
@@ -823,12 +838,16 @@ class HyperliquidAdapter(ExchangeAdapter):
             return False
 
     async def get_positions(
-        self, dex: Optional[str] = None, all_dexes: bool = False
+        self,
+        dex: Optional[str] = None,
+        all_dexes: bool = False,
+        raise_on_error: bool = False,
     ) -> List["Position"]:
         """Get current positions on the selected dex (or aggregated).
 
         `all_dexes=True` issues one user_state request per known dex serially;
         cost grows with the number of HIP-3 dexes. Prefer `dex=` for hot paths.
+        `raise_on_error=True` raises on a failed read instead of returning [].
         """
         if not self.is_connected:
             return []
@@ -876,6 +895,8 @@ class HyperliquidAdapter(ExchangeAdapter):
             return positions
 
         except Exception as e:
+            if raise_on_error:
+                raise
             print(f"❌ Error getting positions: {e}")
             return []
 
@@ -916,7 +937,11 @@ class HyperliquidAdapter(ExchangeAdapter):
 
             result = self.exchange.market_close(coin=asset, sz=close_size)
 
-            if result and result.get("status") == "ok":
+            if (
+                result
+                and result.get("status") == "ok"
+                and not self._order_errors(result)
+            ):
                 print(f"✅ Position close order placed: {close_size} {asset}")
                 return True
             else:

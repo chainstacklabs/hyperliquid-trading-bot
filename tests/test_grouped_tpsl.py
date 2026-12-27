@@ -1,24 +1,37 @@
 import asyncio
 
 import pytest
+from eth_account import Account
 from hyperliquid.api import API
 
 from core.engine import TradingEngine
 from exchanges.hyperliquid.adapter import HyperliquidAdapter
 
-KEY = "0x" + "01" * 32
 GRID_OIDS = {1, 2}
-RISK = {"tpsl_mode": "grouped", "stop_loss_enabled": True, "stop_loss_pct": 8.0}
+CONFIG = {
+    "strategy": {"symbol": "BTC"},
+    "risk_management": {
+        "tpsl_mode": "grouped",
+        "stop_loss_enabled": True,
+        "stop_loss_pct": 8.0,
+        "take_profit_enabled": True,
+        "take_profit_pct": 25.0,
+    },
+}
+FILL = {"coin": "BTC", "dir": "Open Long"}
 
 
 class FakeVenue:
     def __init__(self):
         self.open_oids = set(GRID_OIDS)
         self.next_oid = 100
+        self.fault = None
 
     def post(self, path, payload):
         if path == "/exchange":
             return self.execute(payload["action"])
+        if payload["type"] == self.fault:
+            raise ConnectionError("unavailable")
         return {
             "spotMeta": {"tokens": [], "universe": []},
             "perpDexs": [None],
@@ -40,9 +53,14 @@ class FakeVenue:
             self.open_oids -= {cancel["o"] for cancel in action["cancels"]}
             statuses = ["success"]
         else:
-            self.open_oids.add(self.next_oid)
-            self.next_oid += 1
-            statuses = ["waitingForTrigger"]
+            statuses = []
+            for leg in range(len(action["orders"])):
+                if self.fault == "one leg rejected" and leg == 1:
+                    statuses.append({"error": "rejected"})
+                else:
+                    self.open_oids.add(self.next_oid)
+                    self.next_oid += 1
+                    statuses.append("waitingForTrigger")
         return {"status": "ok", "response": {"data": {"statuses": statuses}}}
 
 
@@ -53,13 +71,40 @@ def venue(monkeypatch):
     return fake
 
 
-def test_rearming_replaces_the_trigger_and_keeps_grid_orders(venue):
-    async def two_opening_fills():
-        engine = TradingEngine({"risk_management": RISK})
-        engine.exchange = HyperliquidAdapter(KEY, testnet=True)
-        assert await engine.exchange.connect()
-        for _ in range(2):
-            await engine._maybe_arm_grouped_tpsl({"coin": "BTC", "dir": "Open Long"})
+async def armed_engine():
+    engine = TradingEngine(CONFIG)
+    engine.exchange = HyperliquidAdapter(Account.create().key.hex(), testnet=True)
+    assert await engine.exchange.connect()
+    await engine._maybe_arm_grouped_tpsl(FILL)
+    return engine
 
-    asyncio.run(two_opening_fills())
-    assert venue.open_oids == GRID_OIDS | {101}
+
+def assert_grid_and_fresh_pair(venue):
+    assert GRID_OIDS <= venue.open_oids
+    triggers = venue.open_oids - GRID_OIDS
+    assert len(triggers) == 2 and not triggers & {100, 101}
+
+
+def test_partial_close_and_new_fill_leave_one_trigger_pair(venue):
+    async def scenario():
+        engine = await armed_engine()
+        engine.running = True
+        engine.strategy = object()
+        for direction in ("Close Long", "Open Long"):
+            await engine._handle_user_fill({"fills": [{"coin": "BTC", "dir": direction}]})
+
+    asyncio.run(scenario())
+    assert_grid_and_fresh_pair(venue)
+
+
+@pytest.mark.parametrize("fault", ["clearinghouseState", "openOrders", "one leg rejected"])
+def test_failed_rearm_is_retried_and_keeps_grid_orders(venue, fault):
+    async def scenario():
+        engine = await armed_engine()
+        venue.fault = fault
+        await engine._maybe_arm_grouped_tpsl(FILL)
+        venue.fault = None
+        await engine._recover_orphaned_tpsl()
+
+    asyncio.run(scenario())
+    assert_grid_and_fresh_pair(venue)
