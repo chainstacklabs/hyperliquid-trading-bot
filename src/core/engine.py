@@ -139,6 +139,15 @@ class TradingEngine:
 
         if await self.exchange.connect():
             self.logger.info("✅ Exchange adapter connected")
+            leverage = exchange_config.get("leverage")
+            if leverage is not None:
+                margin_mode = exchange_config.get("margin_mode", "isolated")
+                try:
+                    await self.exchange.set_leverage(self._symbol, leverage, margin_mode)
+                except Exception as e:
+                    self.logger.error(f"❌ Failed to set leverage for {self._symbol}: {e}")
+                    return False
+                self.logger.info(f"✅ {self._symbol} leverage: {leverage}x {margin_mode}")
             return True
         else:
             self.logger.error("❌ Failed to connect to exchange")
