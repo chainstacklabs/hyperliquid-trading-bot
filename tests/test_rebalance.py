@@ -28,7 +28,7 @@ class FakeVenue:
         if path == "/exchange":
             return {
                 "status": "ok",
-                "response": {"data": {"statuses": [self.execute(payload["action"])]}},
+                "response": {"data": {"statuses": self.execute(payload["action"])}},
             }
         if payload["type"] == "openOrders" and self.fault == "orders unreadable":
             raise ConnectionError("unavailable")
@@ -49,14 +49,19 @@ class FakeVenue:
 
     def execute(self, action):
         if action["type"] == "cancel":
-            oid = action["cancels"][0]["o"]
-            if self.fault == "one cancel rejected" and oid == 2:
-                return {"error": "rejected"}
-            del self.orders[oid]
-            return "success"
+            return [self.cancel(cancel["o"]) for cancel in action["cancels"]]
+        return [self.place(order["p"]) for order in action["orders"]]
+
+    def cancel(self, oid):
+        if self.fault == "one cancel rejected" and oid == 2:
+            return {"error": "rejected"}
+        del self.orders[oid]
+        return "success"
+
+    def place(self, price):
         oid = self.next_oid
         self.next_oid += 1
-        self.orders[oid] = action["orders"][0]["p"]
+        self.orders[oid] = price
         return {"resting": {"oid": oid}}
 
 

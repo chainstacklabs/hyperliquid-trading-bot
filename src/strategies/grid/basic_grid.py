@@ -279,10 +279,13 @@ class BasicGridStrategy(TradingStrategy):
         return cancel_signals + init_signals
 
     def on_error(self, error: Exception, context: Dict[str, Any]) -> None:
-        """Retry the rebalance on the next price if the old grid is still live"""
+        """Start over on the next price if the old grid is still live, or if it is
+        unknown which orders of the new grid were placed"""
 
         signal = context.get("signal")
-        if signal and signal.metadata.get("action") == "cancel_all":
+        if "signals" in context:
+            self.state = GridState.REBALANCING
+        elif signal and signal.metadata.get("action") == "cancel_all":
             self.state = GridState.REBALANCING
 
     def on_trade_executed(

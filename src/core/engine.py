@@ -7,6 +7,7 @@ Clean, focused responsibility - no confusing naming like "enhanced" or "advanced
 
 import asyncio
 import time
+from itertools import groupby
 from typing import Dict, List, Optional, Any, Set, Tuple
 import logging
 
@@ -325,11 +326,16 @@ class TradingEngine:
                 market_data, self.current_positions, balance
             )
 
-            # Execute signals
-            for signal in signals:
-                executed = await self._execute_signal(signal)
-                if not executed and signal.signal_type == SignalType.CLOSE:
-                    break
+            # Execute signals, sending consecutive orders as one batch
+            for is_close, group in groupby(
+                signals, key=lambda s: s.signal_type == SignalType.CLOSE
+            ):
+                if is_close:
+                    results = [await self._execute_close(s) for s in group]
+                    if not all(results):
+                        break
+                else:
+                    await self._place_orders(list(group))
 
         except Exception as e:
             self.logger.error(f"❌ Error handling price update: {e}")
@@ -457,14 +463,11 @@ class TradingEngine:
                 f"❌ Error executing risk action for {event.rule_name}: {e}"
             )
 
-    async def _execute_signal(self, signal: TradingSignal) -> bool:
-        """Execute a trading signal. Returns False if it failed."""
+    async def _execute_close(self, signal: TradingSignal) -> bool:
+        """Execute a close signal. Returns False if it failed."""
 
         try:
-            if signal.signal_type in [SignalType.BUY, SignalType.SELL]:
-                await self._place_order(signal)
-            elif signal.signal_type == SignalType.CLOSE:
-                await self._close_positions(signal)
+            await self._close_positions(signal)
             return True
 
         except Exception as e:
@@ -474,38 +477,56 @@ class TradingEngine:
                 self.strategy.on_error(e, {"signal": signal})
             return False
 
-    async def _place_order(self, signal: TradingSignal) -> None:
-        """Place an order based on trading signal"""
+    async def _place_orders(self, signals: List[TradingSignal]) -> None:
+        """Place orders for BUY and SELL signals"""
 
-        # Create order
+        signals = [s for s in signals if s.signal_type != SignalType.HOLD]
         current_time = time.time()
-        order = Order(
-            id=f"order_{int(current_time * 1000)}",  # Simple ID generation
-            asset=signal.asset,
-            side=OrderSide.BUY
-            if signal.signal_type == SignalType.BUY
-            else OrderSide.SELL,
-            size=signal.size,
-            order_type=OrderType.LIMIT if signal.price else OrderType.MARKET,
-            price=signal.price,
-            created_at=current_time,
-            dex=signal.dex,
-        )
+        orders = [
+            Order(
+                id=f"order_{int(current_time * 1000)}_{i}",
+                asset=signal.asset,
+                side=OrderSide.BUY
+                if signal.signal_type == SignalType.BUY
+                else OrderSide.SELL,
+                size=signal.size,
+                order_type=OrderType.LIMIT if signal.price else OrderType.MARKET,
+                price=signal.price,
+                created_at=current_time,
+                dex=signal.dex,
+            )
+            for i, signal in enumerate(signals)
+        ]
+        if not orders:
+            return
 
-        # Place order with exchange
-        exchange_order_id = await self.exchange.place_order(order)
-        order.exchange_order_id = exchange_order_id
-        order.status = OrderStatus.SUBMITTED
+        try:
+            results = await self.exchange.place_orders(orders)
+        except Exception as e:
+            self.logger.error(f"❌ Error placing {len(orders)} orders: {e}")
+            if self.strategy:
+                self.strategy.on_error(e, {"signals": signals})
+            return
 
-        # Track pending order
-        self.pending_orders[order.id] = order
+        for signal, order, result in zip(signals, orders, results):
+            if isinstance(result, Exception):
+                self.logger.error(
+                    f"❌ {order.side.value} order {order.size} {order.asset} "
+                    f"@ ${order.price} failed: {result}"
+                )
+                if self.strategy:
+                    self.strategy.on_error(result, {"signal": signal})
+                continue
 
-        self.logger.info(
-            f"📝 Placed {order.side.value} order: {order.size} {order.asset} @ ${order.price}"
-        )
+            order.exchange_order_id = result
+            order.status = OrderStatus.SUBMITTED
+            self.pending_orders[order.id] = order
+            self.logger.info(
+                f"📝 Placed {order.side.value} order: {order.size} {order.asset} @ ${order.price}"
+            )
 
-        # Track signal so the userFills callback can correlate the real fill.
-        self._signals_by_oid[exchange_order_id] = (signal, current_time)
+            # Track signal so the userFills callback can correlate the real fill.
+            self._signals_by_oid[result] = (signal, current_time)
 
     async def _handle_user_fill(self, payload: Dict[str, Any]) -> None:
         """Handle a userFills WS event.
