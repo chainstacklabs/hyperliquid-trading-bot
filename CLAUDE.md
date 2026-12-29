@@ -41,8 +41,6 @@ Use UV package manager for all commands in this repo.
 **Hyperliquid API Usage:**
 - **Testnet**: `https://api.hyperliquid-testnet.xyz` (for development)
 - **WebSocket**: `wss://api.hyperliquid-testnet.xyz/ws` (for real-time data)
-- **Authentication**: Uses Ethereum private keys for transaction signing
-- **Rate Limits**: Handled automatically by SDK and adapter layer
 
 **Critical SDK Method Names:**
 - `exchange.order()` - Place orders (NOT `limit_order()`)
@@ -61,10 +59,6 @@ HYPERLIQUID_TESTNET=true               # Enable testnet mode
 
 **Optional Environment Variables** (see `.env.example` for full list):
 - `HYPERLIQUID_{TESTNET,MAINNET}_PUBLIC_{BASE,INFO,EXCHANGE,WS,EVM}_URL` and `..._CHAINSTACK_{INFO,EVM}_URL` - Provider endpoints. `endpoint_router.py` prefers Chainstack for INFO/EVM/WS when set; EXCHANGE (trading) always uses public; falls back to public on failure
-- `ENDPOINT_HEALTH_CHECK_INTERVAL` / `ENDPOINT_HEALTH_CHECK_TIMEOUT` - Endpoint health-check tuning (default 300s / 10s)
-- `HYPERLIQUID_PRIORITY_FEE_BPS` - Default priority fee in bps applied to orders
-- `HYPERLIQUID_EXPIRES_AFTER_MS` / `HYPERLIQUID_EXPIRES_AFTER_TTL_MS` - Order expiry deadline (absolute / moving TTL)
-- `HYPERLIQUID_MAINNET_PRIVATE_KEY`, `HYPERLIQUID_{TESTNET,MAINNET}_KEY_FILE`, `HYPERLIQUID_PRIVATE_KEY` (legacy) - Alternate key sources
 
 **Development Workflow:**
 1. Set up environment variables
