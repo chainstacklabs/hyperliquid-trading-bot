@@ -28,7 +28,7 @@ class FakeVenue:
         if path == "/exchange":
             return {
                 "status": "ok",
-                "response": {"data": {"statuses": [self.execute(payload["action"])]}},
+                "response": {"data": {"statuses": self.execute(payload["action"])}},
             }
         if payload["type"] == "openOrders" and self.fault == "orders unreadable":
             raise ConnectionError("unavailable")
@@ -36,7 +36,11 @@ class FakeVenue:
             "spotMeta": {"tokens": [], "universe": []},
             "perpDexs": [None],
             "meta": {"universe": [{"name": "BTC", "szDecimals": 5}]},
-            "clearinghouseState": {"assetPositions": []},
+            "userAbstraction": "default",
+            "clearinghouseState": {
+                "marginSummary": {"accountValue": "1000", "totalMarginUsed": "0"},
+                "assetPositions": [],
+            },
             "openOrders": [
                 {"coin": "BTC", "oid": oid, "side": "B", "sz": "0.001", "limitPx": price}
                 for oid, price in self.orders.items()
@@ -45,14 +49,19 @@ class FakeVenue:
 
     def execute(self, action):
         if action["type"] == "cancel":
-            oid = action["cancels"][0]["o"]
-            if self.fault == "one cancel rejected" and oid == 2:
-                return {"error": "rejected"}
-            del self.orders[oid]
-            return "success"
+            return [self.cancel(cancel["o"]) for cancel in action["cancels"]]
+        return [self.place(order["p"]) for order in action["orders"]]
+
+    def cancel(self, oid):
+        if self.fault == "one cancel rejected" and oid == 2:
+            return {"error": "rejected"}
+        del self.orders[oid]
+        return "success"
+
+    def place(self, price):
         oid = self.next_oid
         self.next_oid += 1
-        self.orders[oid] = action["orders"][0]["p"]
+        self.orders[oid] = price
         return {"resting": {"oid": oid}}
 
 
@@ -76,6 +85,7 @@ def test_new_grid_waits_until_the_old_one_is_cancelled(monkeypatch, fault):
 
         await tick(100_000)
         old_grid = set(venue.orders)
+        assert len(old_grid) == 4
         venue.fault = fault
         await tick(120_000)
         assert set(venue.orders) <= old_grid

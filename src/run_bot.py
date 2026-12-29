@@ -94,14 +94,6 @@ class GridTradingBot:
 
         testnet = os.getenv("HYPERLIQUID_TESTNET", "true").lower() == "true"
 
-        # Calculate total allocation in USD from account balance percentage
-        # Note: This is a simplified approach - in production, you'd get actual account balance
-        # For now, using a default base amount of $1000 USD
-        base_allocation_usd = 1000.0
-        total_allocation_usd = base_allocation_usd * (
-            self.config.account.max_allocation_pct / 100.0
-        )
-
         price_range = self.config.grid.price_range
         manual_range = price_range.manual if price_range.mode == "manual" else None
 
@@ -123,7 +115,7 @@ class GridTradingBot:
                 "range_pct": price_range.auto.range_pct,
                 "min_price": manual_range.min if manual_range else None,
                 "max_price": manual_range.max if manual_range else None,
-                "total_allocation": total_allocation_usd,
+                "allocation_pct": self.config.account.max_allocation_pct,
                 "rebalance_threshold_pct": self.config.risk_management.rebalance.price_move_threshold_pct,
             },
             "risk_management": asdict(self.config.risk_management),

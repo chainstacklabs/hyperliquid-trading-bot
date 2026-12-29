@@ -17,8 +17,9 @@ exchange:
                               # env vars, or the signer's own address.
 
 account:
-  max_allocation_pct: 10.0  # Percent of a fixed $1,000 base, not of your balance:
-                            # 10% = $100 across the whole grid
+  max_allocation_pct: 10.0  # Percent of the balance at startup (range: 1-50%).
+                            # $1,000 at 10% = $100 across the whole grid, and the
+                            # grid needs at least $21
 
 grid:
   symbol: "xyz:NVDA"  # "<dex>:<coin>", e.g. "xyz:GOLD", "xyz:XYZ100"

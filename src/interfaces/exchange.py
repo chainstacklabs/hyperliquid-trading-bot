@@ -6,7 +6,7 @@ Newbies can add new exchanges by implementing this interface.
 """
 
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Union
 from dataclasses import dataclass
 from enum import Enum
 
@@ -167,6 +167,25 @@ class ExchangeAdapter(ABC):
             Exchange order ID
         """
         pass
+
+    async def place_orders(self, orders: List[Order]) -> List[Union[str, Exception]]:
+        """
+        Place several orders. Override if the exchange supports batches.
+
+        Args:
+            orders: Orders to place
+
+        Returns:
+            Exchange order ID, or the error, for each order. Raises if the
+            outcome is unknown, for example when the connection drops.
+        """
+        results: List[Union[str, Exception]] = []
+        for order in orders:
+            try:
+                results.append(await self.place_order(order))
+            except Exception as e:
+                results.append(e)
+        return results
 
     @abstractmethod
     async def cancel_order(self, exchange_order_id: str) -> bool:

@@ -7,7 +7,8 @@ Clean, focused responsibility - no confusing naming like "enhanced" or "advanced
 
 import asyncio
 import time
-from typing import Dict, List, Optional, Any, Tuple
+from itertools import groupby
+from typing import Dict, List, Optional, Any, Set, Tuple
 import logging
 
 from interfaces.strategy import (
@@ -77,6 +78,10 @@ class TradingEngine:
         self.RECOVERY_FILL_DEBOUNCE_S = 10
         self.executed_trades = 0
         self.total_pnl = 0.0
+        self._started_at_ms = int(time.time() * 1000)
+        self._realized_pnl = 0.0
+        self._counted_fills: Set[int] = set()
+        self._emergency_exit_done = False
 
         # Setup logging
         self.logger = logging.getLogger(__name__)
@@ -101,6 +106,8 @@ class TradingEngine:
             # Initialize market data
             if not await self._initialize_market_data():
                 return False
+
+            await self._size_allocation()
 
             # Initialize strategy
             if not self._initialize_strategy():
@@ -171,6 +178,20 @@ class TradingEngine:
         else:
             self.logger.error("❌ Failed to connect to market data")
             return False
+
+    async def _size_allocation(self) -> None:
+        """Turn the configured allocation percentage into USD"""
+
+        strategy_config = self.config.get("strategy", {})
+        pct = strategy_config.get("allocation_pct")
+        if pct is None:
+            return
+        balance = await self.exchange.get_balance("USD")
+        strategy_config["total_allocation"] = balance.total * pct / 100
+        self.logger.info(
+            f"💰 Allocation: ${strategy_config['total_allocation']:.2f} "
+            f"({pct}% of ${balance.total:.2f})"
+        )
 
     def _initialize_strategy(self) -> bool:
         """Initialize trading strategy"""
@@ -305,11 +326,16 @@ class TradingEngine:
                 market_data, self.current_positions, balance
             )
 
-            # Execute signals
-            for signal in signals:
-                executed = await self._execute_signal(signal)
-                if not executed and signal.signal_type == SignalType.CLOSE:
-                    break
+            # Execute signals, sending consecutive orders as one batch
+            for is_close, group in groupby(
+                signals, key=lambda s: s.signal_type == SignalType.CLOSE
+            ):
+                if is_close:
+                    results = [await self._execute_close(s) for s in group]
+                    if not all(results):
+                        break
+                else:
+                    await self._place_orders(list(group))
 
         except Exception as e:
             self.logger.error(f"❌ Error handling price update: {e}")
@@ -320,12 +346,15 @@ class TradingEngine:
         try:
             # Get account metrics
             account_metrics_data = await self.exchange.get_account_metrics()
+            total_value = account_metrics_data.get("total_value", 0.0)
+            unrealized_pnl = account_metrics_data.get("unrealized_pnl", 0.0)
+            total_pnl = self._realized_pnl + unrealized_pnl
             account_metrics = AccountMetrics(
-                total_value=account_metrics_data.get("total_value", 0.0),
-                total_pnl=account_metrics_data.get("total_pnl", 0.0),
-                unrealized_pnl=account_metrics_data.get("unrealized_pnl", 0.0),
-                realized_pnl=account_metrics_data.get("realized_pnl", 0.0),
-                drawdown_pct=account_metrics_data.get("drawdown_pct", 0.0),
+                total_value=total_value,
+                total_pnl=total_pnl,
+                unrealized_pnl=unrealized_pnl,
+                realized_pnl=self._realized_pnl,
+                drawdown_pct=self._drawdown_pct(total_value, total_pnl),
                 positions_count=account_metrics_data.get("positions_count", 0),
                 largest_position_pct=account_metrics_data.get(
                     "largest_position_pct", 0.0
@@ -348,8 +377,35 @@ class TradingEngine:
         except Exception as e:
             self.logger.error(f"❌ Error handling risk events: {e}")
 
+    @staticmethod
+    def _drawdown_pct(total_value: float, total_pnl: float) -> float:
+        """Loss since the bot started, as % of the account value without it.
+
+        Comparing with the value minus PnL, not with the value at startup,
+        keeps deposits and withdrawals from looking like profit or loss.
+        """
+        if total_value <= 0 or total_pnl >= 0:
+            return 0.0
+        return -total_pnl / (total_value - total_pnl) * 100
+
+    def _record_realized_pnl(self, fill: Dict[str, Any]) -> None:
+        """Add a fill's closed PnL and fee, once, if it is on the bot's perp dex"""
+
+        coin = fill.get("coin", "")
+        if "/" in coin or coin.startswith(("@", "#")):
+            return
+        if coin.rpartition(":")[0] != self._symbol.rpartition(":")[0]:
+            return
+        if fill.get("time", 0) < self._started_at_ms or fill["tid"] in self._counted_fills:
+            return
+        self._counted_fills.add(fill["tid"])
+        self._realized_pnl += float(fill["closedPnl"]) - float(fill["fee"])
+
     async def _execute_risk_action(self, event: RiskEvent) -> None:
         """Execute action based on risk event"""
+
+        if event.action == RiskAction.EMERGENCY_EXIT and self._emergency_exit_done:
+            return
 
         try:
             self.logger.warning(f"🚨 Risk Event: {event.reason}")
@@ -397,20 +453,21 @@ class TradingEngine:
                 # Stop trading
                 if self.strategy:
                     self.strategy.is_active = False
+                self._emergency_exit_done = not (
+                    await self.exchange.get_positions(raise_on_error=True)
+                    or await self.exchange.get_open_orders(raise_on_error=True)
+                )
 
         except Exception as e:
             self.logger.error(
                 f"❌ Error executing risk action for {event.rule_name}: {e}"
             )
 
-    async def _execute_signal(self, signal: TradingSignal) -> bool:
-        """Execute a trading signal. Returns False if it failed."""
+    async def _execute_close(self, signal: TradingSignal) -> bool:
+        """Execute a close signal. Returns False if it failed."""
 
         try:
-            if signal.signal_type in [SignalType.BUY, SignalType.SELL]:
-                await self._place_order(signal)
-            elif signal.signal_type == SignalType.CLOSE:
-                await self._close_positions(signal)
+            await self._close_positions(signal)
             return True
 
         except Exception as e:
@@ -420,38 +477,56 @@ class TradingEngine:
                 self.strategy.on_error(e, {"signal": signal})
             return False
 
-    async def _place_order(self, signal: TradingSignal) -> None:
-        """Place an order based on trading signal"""
+    async def _place_orders(self, signals: List[TradingSignal]) -> None:
+        """Place orders for BUY and SELL signals"""
 
-        # Create order
+        signals = [s for s in signals if s.signal_type != SignalType.HOLD]
         current_time = time.time()
-        order = Order(
-            id=f"order_{int(current_time * 1000)}",  # Simple ID generation
-            asset=signal.asset,
-            side=OrderSide.BUY
-            if signal.signal_type == SignalType.BUY
-            else OrderSide.SELL,
-            size=signal.size,
-            order_type=OrderType.LIMIT if signal.price else OrderType.MARKET,
-            price=signal.price,
-            created_at=current_time,
-            dex=signal.dex,
-        )
+        orders = [
+            Order(
+                id=f"order_{int(current_time * 1000)}_{i}",
+                asset=signal.asset,
+                side=OrderSide.BUY
+                if signal.signal_type == SignalType.BUY
+                else OrderSide.SELL,
+                size=signal.size,
+                order_type=OrderType.LIMIT if signal.price else OrderType.MARKET,
+                price=signal.price,
+                created_at=current_time,
+                dex=signal.dex,
+            )
+            for i, signal in enumerate(signals)
+        ]
+        if not orders:
+            return
 
-        # Place order with exchange
-        exchange_order_id = await self.exchange.place_order(order)
-        order.exchange_order_id = exchange_order_id
-        order.status = OrderStatus.SUBMITTED
+        try:
+            results = await self.exchange.place_orders(orders)
+        except Exception as e:
+            self.logger.error(f"❌ Error placing {len(orders)} orders: {e}")
+            if self.strategy:
+                self.strategy.on_error(e, {"signals": signals})
+            return
 
-        # Track pending order
-        self.pending_orders[order.id] = order
+        for signal, order, result in zip(signals, orders, results):
+            if isinstance(result, Exception):
+                self.logger.error(
+                    f"❌ {order.side.value} order {order.size} {order.asset} "
+                    f"@ ${order.price} failed: {result}"
+                )
+                if self.strategy:
+                    self.strategy.on_error(result, {"signal": signal})
+                continue
 
-        self.logger.info(
-            f"📝 Placed {order.side.value} order: {order.size} {order.asset} @ ${order.price}"
-        )
+            order.exchange_order_id = result
+            order.status = OrderStatus.SUBMITTED
+            self.pending_orders[order.id] = order
+            self.logger.info(
+                f"📝 Placed {order.side.value} order: {order.size} {order.asset} @ ${order.price}"
+            )
 
-        # Track signal so the userFills callback can correlate the real fill.
-        self._signals_by_oid[exchange_order_id] = (signal, current_time)
+            # Track signal so the userFills callback can correlate the real fill.
+            self._signals_by_oid[result] = (signal, current_time)
 
     async def _handle_user_fill(self, payload: Dict[str, Any]) -> None:
         """Handle a userFills WS event.
@@ -460,6 +535,8 @@ class TradingEngine:
         connect (isSnapshot=True) followed by live update messages. We skip
         the snapshot to avoid re-acting to fills that landed before the
         engine started (false TPSL arms, double on_trade_executed calls).
+        Only the realized PnL is read from it, so closed losses that landed
+        during a reconnect still count towards the drawdown limit.
 
         Each fill carries: coin, oid, side, sz, px, dir ("Open Long"/
         "Close Long"/"Open Short"/"Close Short"), startPosition, hash, time,
@@ -469,12 +546,13 @@ class TradingEngine:
         if not self.running or not self.strategy or not self.exchange:
             return
 
-        if payload.get("isSnapshot"):
-            return
-
         fills = payload.get("fills") or []
         for fill in fills:
             try:
+                self._record_realized_pnl(fill)
+                if payload.get("isSnapshot"):
+                    continue
+
                 # Fill events deliver oid as int; the adapter returns it as
                 # str — normalize both sides on the str form.
                 oid = str(fill.get("oid", ""))

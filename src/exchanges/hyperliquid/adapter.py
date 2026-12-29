@@ -5,7 +5,7 @@ Clean implementation of Hyperliquid integration using the exchange interface.
 Technical implementation separated from business logic.
 """
 
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple, Union
 import time
 
 from interfaces.exchange import (
@@ -93,6 +93,8 @@ class HyperliquidAdapter(ExchangeAdapter):
         self._perp_sz_decimals: Dict[tuple, int] = {}
         self._spot_sz_decimals: Dict[str, int] = {}
         self._known_dexes: List[str] = [""]  # "" = main
+        self._collateral_tokens: Dict[str, int] = {}
+        self._account_mode: Optional[str] = None
 
     async def connect(self) -> bool:
         """Connect to Hyperliquid with smart endpoint routing"""
@@ -253,6 +255,7 @@ class HyperliquidAdapter(ExchangeAdapter):
             return
         try:
             meta = self.info.meta(dex=dex_name)
+            self._collateral_tokens[dex_name] = meta.get("collateralToken", 0)
             for asset_info in meta.get("universe", []):
                 name = asset_info.get("name")
                 if name is not None:
@@ -494,6 +497,7 @@ class HyperliquidAdapter(ExchangeAdapter):
         print("🔌 Disconnected from Hyperliquid")
 
     PERP_QUOTE_ALIASES = {"USD", "USDC", "USDC_PERP"}
+    SPOT_COLLATERAL_MODES = frozenset({"unifiedAccount", "portfolioMargin"})
 
     async def get_balance(
         self, asset: str, dex: Optional[str] = None
@@ -501,9 +505,9 @@ class HyperliquidAdapter(ExchangeAdapter):
         """Get account balance for an asset.
 
         Asset names in PERP_QUOTE_ALIASES (USD / USDC / USDC_PERP) return the
-        cross-margin account value for the selected `dex` (defaults to the
-        adapter's configured dex; "" / None == main perp dex). Any other
-        name reads spot_user_state and ignores `dex`.
+        account value for the selected `dex`, isolated margin included
+        (defaults to the adapter's configured dex; "" / None == main perp
+        dex). Any other name reads spot_user_state and ignores `dex`.
         """
         if not self.is_connected:
             raise RuntimeError("Not connected to exchange")
@@ -512,10 +516,11 @@ class HyperliquidAdapter(ExchangeAdapter):
             address = self.account_address
 
             if asset.upper() in self.PERP_QUOTE_ALIASES:
-                user_state = self.info.user_state(address, dex=self._dex_arg(dex))
-                summary = user_state.get("crossMarginSummary", {})
-                account_value = float(summary.get("accountValue", 0))
-                margin_used = float(summary.get("totalMarginUsed", 0))
+                resolved_dex = self._dex_arg(dex)
+                user_state = self.info.user_state(address, dex=resolved_dex)
+                account_value, margin_used = self._account_value(
+                    user_state, resolved_dex
+                )
                 available = max(0.0, account_value - margin_used)
                 return Balance(
                     asset=asset,
@@ -539,6 +544,28 @@ class HyperliquidAdapter(ExchangeAdapter):
 
         except Exception as e:
             raise RuntimeError(f"Failed to get {asset} balance: {e}")
+
+    def _account_value(
+        self, user_state: Dict[str, Any], dex: str
+    ) -> Tuple[float, float]:
+        """Return (account value, margin used), isolated margin included.
+
+        Unified and portfolio margin accounts keep their collateral in the
+        spot balance, which already includes perp margin and unrealized PnL.
+        """
+        if self._account_mode is None:
+            self._account_mode = self.exchange.info.post(
+                "/info", {"type": "userAbstraction", "user": self.account_address}
+            )
+        if self._account_mode in self.SPOT_COLLATERAL_MODES:
+            self._ensure_dex_meta(dex)
+            token = self._collateral_tokens.get(dex, 0)
+            for balance in self.info.spot_user_state(self.account_address)["balances"]:
+                if balance["token"] == token:
+                    return float(balance["total"]), float(balance["hold"])
+            return 0.0, 0.0
+        summary = user_state["marginSummary"]
+        return float(summary["accountValue"]), float(summary["totalMarginUsed"])
 
     async def get_market_price(
         self, asset: str, dex: Optional[str] = None
@@ -572,8 +599,6 @@ class HyperliquidAdapter(ExchangeAdapter):
         try:
             # Convert to Hyperliquid format
             is_buy = order.side == OrderSide.BUY
-
-            from hyperliquid.utils.signing import OrderType as HLOrderType
 
             order_dex = order.dex
             rounded_size = self._round_size(order.asset, order.size, dex=order_dex)
@@ -631,54 +656,99 @@ class HyperliquidAdapter(ExchangeAdapter):
                         builder=self._builder(),
                     )
             else:
-                rounded_price = self._round_price(
-                    order.asset, order.price, dex=order_dex
-                )
                 # Priority-fee orders must be IOC (server-enforced).
                 tif = "Ioc" if isinstance(grouping_arg, dict) else "Gtc"
-                limit_order_type: HLOrderType = {"limit": {"tif": tif}}
-                if grouping_arg != "na":
-                    # SDK 0.21+: order grouping (positionTpsl, normalTpsl) and
-                    # 0.23+ priority fees both require bulk_orders.
-                    request = {
-                        "coin": order.asset,
-                        "is_buy": is_buy,
-                        "sz": rounded_size,
-                        "limit_px": rounded_price,
-                        "order_type": limit_order_type,
-                        "reduce_only": order.reduce_only,
-                    }
-                    result = self.exchange.bulk_orders(
-                        [request], builder=self._builder(), grouping=grouping_arg
-                    )
-                else:
-                    result = self.exchange.order(
-                        name=order.asset,
-                        is_buy=is_buy,
-                        sz=rounded_size,
-                        limit_px=rounded_price,
-                        order_type=limit_order_type,
-                        reduce_only=order.reduce_only,
-                        builder=self._builder(),
-                    )
-
-            if result and result.get("status") == "ok":
-                statuses = (
-                    result.get("response", {}).get("data", {}).get("statuses", [])
+                result = self.exchange.bulk_orders(
+                    [self._limit_request(order, tif)],
+                    builder=self._builder(),
+                    grouping=grouping_arg,
                 )
-                if statuses:
-                    status_info = statuses[0]
-                    if "resting" in status_info:
-                        return str(status_info["resting"]["oid"])
-                    if "filled" in status_info:
-                        return str(status_info["filled"]["oid"])
-                    if "error" in status_info:
-                        raise RuntimeError(status_info["error"])
 
-            raise RuntimeError(f"Failed to place order: {result}")
+            placed = self._placed_oids(result, 1)[0]
+            if isinstance(placed, Exception):
+                raise placed
+            return placed
 
         except Exception as e:
             raise RuntimeError(f"Failed to place {order.side.value} order: {e}")
+
+    async def place_orders(self, orders: List[Order]) -> List[Union[str, Exception]]:
+        """Place plain limit orders in one request, other orders one by one"""
+        if not self.is_connected:
+            raise RuntimeError("Not connected to exchange")
+        if self.default_priority_fee_bps or any(
+            order.order_type != OrderType.LIMIT
+            or order.priority_fee_bps
+            or order.grouping not in (None, "na")
+            for order in orders
+        ):
+            return await super().place_orders(orders)
+
+        results: List[Union[str, Exception, None]] = []
+        requests = []
+        for order in orders:
+            try:
+                requests.append(self._limit_request(order))
+                results.append(None)
+            except RuntimeError as e:
+                results.append(e)
+        if requests:
+            placed = iter(
+                self._placed_oids(
+                    self.exchange.bulk_orders(requests, builder=self._builder()),
+                    len(requests),
+                )
+            )
+            results = [next(placed) if r is None else r for r in results]
+        return results
+
+    def _limit_request(self, order: Order, tif: str = "Gtc") -> Dict[str, Any]:
+        return {
+            "coin": order.asset,
+            "is_buy": order.side == OrderSide.BUY,
+            "sz": self._round_size(order.asset, order.size, dex=order.dex),
+            "limit_px": self._round_price(order.asset, order.price, dex=order.dex),
+            "order_type": {"limit": {"tif": tif}},
+            "reduce_only": order.reduce_only,
+        }
+
+    @staticmethod
+    def _placed_oids(result: Any, count: int) -> List[Union[str, Exception]]:
+        """Return an order ID or an error for each of `count` orders.
+
+        Hyperliquid can answer a whole batch with a single error, which then
+        applies to every order in it.
+        """
+        statuses = []
+        if result and result.get("status") == "ok":
+            statuses = result.get("response", {}).get("data", {}).get("statuses", [])
+        if len(statuses) != count:
+            error = next((s["error"] for s in statuses if "error" in s), result)
+            return [ExchangeError(f"Failed to place order: {error}")] * count
+        placed: List[Union[str, Exception]] = []
+        for status in statuses:
+            order = status.get("resting") or status.get("filled")
+            placed.append(
+                str(order["oid"]) if order else ExchangeError(status.get("error", status))
+            )
+        return placed
+
+    async def cancel_all_orders(self) -> int:
+        """Cancel all open orders in one request, or one by one if that fails"""
+        orders = await self.get_open_orders()
+        if not orders:
+            return 0
+        try:
+            result = self.exchange.bulk_cancel(
+                [{"coin": o.asset, "oid": int(o.exchange_order_id)} for o in orders]
+            )
+            statuses = result["response"]["data"]["statuses"]
+            if len(statuses) == len(orders):
+                return statuses.count("success")
+            print(f"❌ Batch cancel rejected: {statuses}")
+        except Exception as e:
+            print(f"❌ Batch cancel failed: {e}")
+        return await super().cancel_all_orders()
 
     async def cancel_order(
         self, exchange_order_id: str, dex: Optional[str] = None
@@ -1034,12 +1104,7 @@ class HyperliquidAdapter(ExchangeAdapter):
             resolved_dex = self._dex_arg(dex)
             user_state = self.info.user_state(self.account_address, dex=resolved_dex)
 
-            total_value = 0.0
-            margin_used = 0.0
-            if "crossMarginSummary" in user_state:
-                margin_summary = user_state["crossMarginSummary"]
-                total_value = float(margin_summary.get("accountValue", 0))
-                margin_used = float(margin_summary.get("totalMarginUsed", 0))
+            total_value, _ = self._account_value(user_state, resolved_dex)
 
             unrealized_pnl = sum(
                 float(p.get("position", {}).get("unrealizedPnl", 0))

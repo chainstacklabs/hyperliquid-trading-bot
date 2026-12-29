@@ -25,12 +25,13 @@ exchange:
                               # signer's own address.
 
 account:
-  max_allocation_pct: 10.0  # Percent of a fixed $1,000 base, not of your balance:
-                            # 10% = $100 across the whole grid
+  max_allocation_pct: 10.0  # Percent of the balance at startup (range: 1-50%).
+                            # $1,000 at 10% = $100 across the whole grid, and the
+                            # grid needs at least $21
 
 grid:
   symbol: "xyz:OPENAI"  # Or "xyz:ANDURIL", "xyz:STRIPE", "xyz:KALSHI", ...
-  levels: 8        # Number of buy/sell orders, $12.50 each
+  levels: 8        # Number of buy/sell orders. Fewer if a level would be under $10.50
 
   price_range:
     # Mode options:
