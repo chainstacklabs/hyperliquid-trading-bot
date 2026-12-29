@@ -16,7 +16,8 @@ exchange:
   # dex: "xyz"         # Optional. HIP-3 perp dex, inferred from the symbol
                        # prefix ("xyz:OPENAI" -> "xyz"). If set, it must match.
   leverage: 2          # Set on the account before the first order. Max 5 on this market.
-                       # Leave it out to keep the leverage already set on your account
+                       # Remove both leverage and margin_mode to keep the settings
+                       # already on your account
   margin_mode: "isolated"  # Options: "isolated"/"cross". This market is isolated only
   # account_address: "0x..."  # Optional master address when the private key
                               # is an agent / API wallet. Falls back to

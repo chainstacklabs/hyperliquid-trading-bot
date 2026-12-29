@@ -46,6 +46,7 @@ class TradingEngine:
         self.config = config
         self._symbol = config.get("strategy", {}).get("symbol", "BTC")
         self.running = False
+        self._trading_started = False
 
         # Core components
         self.strategy: Optional[TradingStrategy] = None
@@ -204,6 +205,7 @@ class TradingEngine:
             raise RuntimeError("Engine not initialized")
 
         self.running = True
+        self._trading_started = True
         self.logger.info("🎬 Trading engine started")
 
         # Subscribe to market data for strategy asset
@@ -237,7 +239,7 @@ class TradingEngine:
             self.strategy.stop()
 
         # Handle positions and orders cleanup
-        if self.exchange:
+        if self.exchange and self._trading_started:
             try:
                 # Get current positions before shutdown
                 current_positions = await self.exchange.get_positions()
