@@ -153,8 +153,10 @@ The trading account pays the fee on top of Hyperliquid's own fees, and it must a
 
 ```bash
 uv run learning_examples/04_trading/approve_builder_fee.py 0xBUILDER 10            # show the approved fee
-uv run learning_examples/04_trading/approve_builder_fee.py 0xBUILDER 10 --approve  # approve it on testnet
+uv run learning_examples/04_trading/approve_builder_fee.py 0xBUILDER 10 --approve  # approve it
 ```
+
+The script uses the main wallet's key from `.env` and shows the approval for that wallet's own address, on testnet. Add `--mainnet` for a mainnet account. If the bot trades with an agent wallet, run the script with the main wallet's key, not the agent's.
 
 At startup the bot reads the approved fee and doesn't start if it is lower than `builder_fee`. Hyperliquid requires the builder address to hold at least 100 USDC in its perps account.
 

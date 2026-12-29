@@ -1010,6 +1010,7 @@ class HyperliquidAdapter(ExchangeAdapter):
                 f"of {approved} for {self.builder_address}, below the configured "
                 f"{self.builder_fee} (tenths of a basis point). Approve it from the main "
                 "wallet first: learning_examples/04_trading/approve_builder_fee.py"
+                + ("" if self.testnet else " --mainnet")
             )
 
     async def get_account_metrics(
