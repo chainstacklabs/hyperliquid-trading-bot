@@ -7,7 +7,7 @@ Clean, focused responsibility - no confusing naming like "enhanced" or "advanced
 
 import asyncio
 import time
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any, Set, Tuple
 import logging
 
 from interfaces.strategy import (
@@ -77,6 +77,10 @@ class TradingEngine:
         self.RECOVERY_FILL_DEBOUNCE_S = 10
         self.executed_trades = 0
         self.total_pnl = 0.0
+        self._started_at_ms = int(time.time() * 1000)
+        self._realized_pnl = 0.0
+        self._counted_fills: Set[int] = set()
+        self._emergency_exit_done = False
 
         # Setup logging
         self.logger = logging.getLogger(__name__)
@@ -336,12 +340,15 @@ class TradingEngine:
         try:
             # Get account metrics
             account_metrics_data = await self.exchange.get_account_metrics()
+            total_value = account_metrics_data.get("total_value", 0.0)
+            unrealized_pnl = account_metrics_data.get("unrealized_pnl", 0.0)
+            total_pnl = self._realized_pnl + unrealized_pnl
             account_metrics = AccountMetrics(
-                total_value=account_metrics_data.get("total_value", 0.0),
-                total_pnl=account_metrics_data.get("total_pnl", 0.0),
-                unrealized_pnl=account_metrics_data.get("unrealized_pnl", 0.0),
-                realized_pnl=account_metrics_data.get("realized_pnl", 0.0),
-                drawdown_pct=account_metrics_data.get("drawdown_pct", 0.0),
+                total_value=total_value,
+                total_pnl=total_pnl,
+                unrealized_pnl=unrealized_pnl,
+                realized_pnl=self._realized_pnl,
+                drawdown_pct=self._drawdown_pct(total_value, total_pnl),
                 positions_count=account_metrics_data.get("positions_count", 0),
                 largest_position_pct=account_metrics_data.get(
                     "largest_position_pct", 0.0
@@ -364,8 +371,35 @@ class TradingEngine:
         except Exception as e:
             self.logger.error(f"❌ Error handling risk events: {e}")
 
+    @staticmethod
+    def _drawdown_pct(total_value: float, total_pnl: float) -> float:
+        """Loss since the bot started, as % of the account value without it.
+
+        Comparing with the value minus PnL, not with the value at startup,
+        keeps deposits and withdrawals from looking like profit or loss.
+        """
+        if total_value <= 0 or total_pnl >= 0:
+            return 0.0
+        return -total_pnl / (total_value - total_pnl) * 100
+
+    def _record_realized_pnl(self, fill: Dict[str, Any]) -> None:
+        """Add a fill's closed PnL and fee, once, if it is on the bot's perp dex"""
+
+        coin = fill.get("coin", "")
+        if "/" in coin or coin.startswith(("@", "#")):
+            return
+        if coin.rpartition(":")[0] != self._symbol.rpartition(":")[0]:
+            return
+        if fill.get("time", 0) < self._started_at_ms or fill["tid"] in self._counted_fills:
+            return
+        self._counted_fills.add(fill["tid"])
+        self._realized_pnl += float(fill["closedPnl"]) - float(fill["fee"])
+
     async def _execute_risk_action(self, event: RiskEvent) -> None:
         """Execute action based on risk event"""
+
+        if event.action == RiskAction.EMERGENCY_EXIT and self._emergency_exit_done:
+            return
 
         try:
             self.logger.warning(f"🚨 Risk Event: {event.reason}")
@@ -413,6 +447,10 @@ class TradingEngine:
                 # Stop trading
                 if self.strategy:
                     self.strategy.is_active = False
+                self._emergency_exit_done = not (
+                    await self.exchange.get_positions(raise_on_error=True)
+                    or await self.exchange.get_open_orders(raise_on_error=True)
+                )
 
         except Exception as e:
             self.logger.error(
@@ -476,6 +514,8 @@ class TradingEngine:
         connect (isSnapshot=True) followed by live update messages. We skip
         the snapshot to avoid re-acting to fills that landed before the
         engine started (false TPSL arms, double on_trade_executed calls).
+        Only the realized PnL is read from it, so closed losses that landed
+        during a reconnect still count towards the drawdown limit.
 
         Each fill carries: coin, oid, side, sz, px, dir ("Open Long"/
         "Close Long"/"Open Short"/"Close Short"), startPosition, hash, time,
@@ -485,12 +525,13 @@ class TradingEngine:
         if not self.running or not self.strategy or not self.exchange:
             return
 
-        if payload.get("isSnapshot"):
-            return
-
         fills = payload.get("fills") or []
         for fill in fills:
             try:
+                self._record_realized_pnl(fill)
+                if payload.get("isSnapshot"):
+                    continue
+
                 # Fill events deliver oid as int; the adapter returns it as
                 # str — normalize both sides on the str form.
                 oid = str(fill.get("oid", ""))

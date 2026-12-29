@@ -102,7 +102,7 @@ monitoring:
 
 ### **Grid size**
 
-At startup the bot reads the account balance and spreads `max_allocation_pct` of it across the grid. With $1,000 and 10%, the whole grid is $100 of orders. The size stays the same until you restart the bot.
+At startup the bot reads the account balance and spreads `max_allocation_pct` of it across the grid. With $1,000 and 10%, the whole grid is $100 of orders. On trade.xyz markets, accounts in standard mode use the balance on the `xyz` dex. The size stays the same until you restart the bot.
 
 Each level needs at least $10.50, so a small balance gets fewer levels. Below $21 in total the bot places no orders: raise `max_allocation_pct` or add funds. At 10% you need a balance of at least $210.
 
@@ -198,7 +198,7 @@ The bot includes automated risk management and position exit features:
 - **Take profit**: Automatically close positions when profit exceeds configured percentage of position margin (5-100%)
 
 **Account-level protection:**
-- **Max drawdown**: Stop all trading when account-level losses exceed threshold (5-50%)
+- **Max drawdown**: Close positions and stop trading when losses since the bot started, closed and open together, exceed threshold (5-50%). A restart starts the count again
 - **Position size limits**: Prevent individual positions from exceeding percentage of account (10-100%)
 
 **Operational exits:**
