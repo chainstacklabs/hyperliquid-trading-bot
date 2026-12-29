@@ -1,0 +1,83 @@
+# OPENAI PRIVATE-COMPANY PERP GRID on trade.xyz (HIP-3 dex "xyz"):
+# - The price is OpenAI's implied valuation in billions of USD: 1590 means $1.59 trillion
+# - You trade a perp on that valuation. You don't own any OpenAI shares
+# - There is no public share price behind it: trade.xyz set the starting price, and the
+#   market's own trading moves it from there
+# - MAINNET ONLY: trade.xyz doesn't list this market on testnet, so this uses real money
+# - Inactive by default: pass this file to run_bot.py to run it
+# - See the markets first: learning_examples/02_market_data/get_private_company_markets.py
+
+name: "xyz_openai"
+active: false  # Options: true/false - Enable/disable this trading strategy
+
+exchange:
+  type: "hyperliquid"  # Exchange type (options: "hyperliquid", "hl")
+  testnet: false       # Needs HYPERLIQUID_MAINNET_PRIVATE_KEY in .env
+  # dex: "xyz"         # Optional. HIP-3 perp dex, inferred from the symbol
+                       # prefix ("xyz:OPENAI" -> "xyz"). If set, it must match.
+  leverage: 2          # Set on the account before the first order. Max 5 on this market.
+                       # Remove both leverage and margin_mode to keep the settings
+                       # already on your account
+  margin_mode: "isolated"  # Options: "isolated"/"cross". This market is isolated only
+  # account_address: "0x..."  # Optional master address when the private key
+                              # is an agent / API wallet. Falls back to
+                              # MAINNET_WALLET_ADDRESS env var, or the
+                              # signer's own address.
+
+account:
+  max_allocation_pct: 10.0  # Percent of a fixed $1,000 base, not of your balance:
+                            # 10% = $100 across the whole grid
+
+grid:
+  symbol: "xyz:OPENAI"  # Or "xyz:ANDURIL", "xyz:STRIPE", "xyz:KALSHI", ...
+  levels: 8        # Number of buy/sell orders, $12.50 each
+
+  price_range:
+    # Mode options:
+    # - "auto": Calculate range automatically from current price
+    # - "manual": Set fixed min/max price bounds
+    mode: "auto"
+    auto:
+      range_pct: 15.0  # ±15% from center price: this market moves more than a listed stock
+    # manual:  # Only used when mode is "manual"
+    #   min: 1400.0
+    #   max: 1800.0
+
+risk_management:
+  # Stop loss and take profit are percentages of position margin, not of price.
+  # At 2x leverage an 8% stop loss closes after a 4% price move.
+
+  # Stop Loss: Automatically close positions when loss exceeds threshold
+  stop_loss_enabled: false        # Options: true/false - Enable automatic stop loss
+  stop_loss_pct: 8.0             # Percentage loss before closing position (range: 1-20%)
+
+  # Take Profit: Automatically close positions when profit exceeds threshold
+  take_profit_enabled: false      # Options: true/false - Enable automatic take profit
+  take_profit_pct: 25.0          # Percentage profit before closing position (range: 5-100%)
+
+  # tpsl_mode: how stop_loss / take_profit are enforced.
+  #   "polling" (default): engine polls unrealized_pnl per price tick and
+  #                        emits a CLOSE signal when the threshold is crossed.
+  #   "grouped":           SDK 0.21+ positionTpsl. At fill time the adapter
+  #                        registers a paired TP/SL trigger pair (reduce-only
+  #                        market) sized to fully close the position. The
+  #                        matching engine fires whichever leg hits first; no
+  #                        polling, no race.
+  tpsl_mode: "polling"
+
+  # Account Protection: Portfolio-level risk controls
+  max_drawdown_pct: 15.0         # Stop all trading if account drawdown exceeds % (range: 5-50%)
+  max_position_size_pct: 40.0    # Maximum position size as % of account (range: 10-100%)
+
+  rebalance:
+    # Rebalance threshold: when to recreate the grid
+    # Lower values = more frequent rebalancing = higher fees but tighter control
+    price_move_threshold_pct: 18.0  # Rebalance if price moves >18% from center
+
+monitoring:
+  # Log level options (from most to least verbose):
+  # - "DEBUG": All messages, detailed execution info, good for troubleshooting
+  # - "INFO": Important events, order placements, strategy changes (recommended)
+  # - "WARNING": Only warnings and errors, minimal output
+  # - "ERROR": Only critical errors that stop execution
+  log_level: "INFO"

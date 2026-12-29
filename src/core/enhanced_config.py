@@ -254,6 +254,10 @@ class ExchangeConfig:
     (None = main perp dex). Bot strategies may further narrow per-symbol
     via GridConfig.dex.
 
+    `leverage` is set on the account for the bot's symbol before the first
+    order. None keeps the leverage already set on the account.
+    `margin_mode` applies together with it and is isolated when unset.
+
     `builder_address` and `builder_fee` attach a builder code to every order.
     The fee is in tenths of a basis point (10 = 0.01%) and goes to the builder
     address on each fill. Both unset means no builder code.
@@ -263,11 +267,19 @@ class ExchangeConfig:
     testnet: bool = True  # Use testnet for development
     dex: Optional[str] = None
     account_address: Optional[str] = None
+    leverage: Optional[int] = None
+    margin_mode: Optional[Literal["isolated", "cross"]] = None
     builder_address: Optional[str] = None
     builder_fee: Optional[int] = None
 
     def validate(self) -> None:
         """Validate exchange configuration"""
+        if self.leverage is not None and (type(self.leverage) is not int or self.leverage < 1):
+            raise ValueError("leverage must be a whole number of at least 1")
+        if self.margin_mode not in (None, "isolated", "cross"):
+            raise ValueError("margin_mode must be 'isolated' or 'cross'")
+        if self.margin_mode and self.leverage is None:
+            raise ValueError("margin_mode needs leverage to be set too")
         if (self.builder_address is None) != (self.builder_fee is None):
             raise ValueError("builder_address and builder_fee must be set together")
         if self.builder_address is not None:

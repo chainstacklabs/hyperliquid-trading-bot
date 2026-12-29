@@ -108,3 +108,10 @@ def test_configs_without_a_builder_code_skip_the_check(tmp_path, monkeypatch):
 def test_invalid_builder_settings_are_rejected(tmp_path, exchange):
     with pytest.raises(ValueError, match="builder"):
         engine_config(tmp_path, **exchange)
+
+
+def test_unapproved_fee_stops_the_bot_before_leverage_changes(tmp_path, monkeypatch):
+    actions, _ = fake_api(monkeypatch, approved=0)
+    config = engine_config(tmp_path, builder_address=BUILDER, builder_fee=10, leverage=2)
+    assert not asyncio.run(TradingEngine(config)._initialize_exchange())
+    assert actions == []

@@ -967,6 +967,24 @@ class HyperliquidAdapter(ExchangeAdapter):
             print(f"❌ Error closing position {asset}: {e}")
             return False
 
+    async def set_leverage(
+        self, asset: str, leverage: int, margin_mode: str = "isolated"
+    ) -> None:
+        """Set leverage and margin mode, unless the account already has them."""
+        if not self.is_connected:
+            raise RuntimeError("Not connected to exchange")
+        current = self.exchange.info.post(
+            "/info",
+            {"type": "activeAssetData", "user": self.account_address, "coin": asset},
+        )["leverage"]
+        if (current["type"], current["value"]) == (margin_mode, leverage):
+            return
+        result = self.exchange.update_leverage(
+            leverage, asset, is_cross=margin_mode == "cross"
+        )
+        if result.get("status") != "ok":
+            raise ExchangeError(result.get("response", result))
+
     def _builder(self) -> Optional[Dict[str, Any]]:
         if not self.builder_address:
             return None
