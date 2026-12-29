@@ -117,6 +117,8 @@ def create_exchange_adapter(exchange_type: str, config: dict):
             expires_after_ms=expires_after_ms,
             expires_after_ttl_ms=expires_after_ttl_ms,
             default_priority_fee_bps=default_priority_fee_bps,
+            builder_address=config.get("builder_address"),
+            builder_fee=config.get("builder_fee"),
         )
 
     # Future exchanges will have their own initialization logic here

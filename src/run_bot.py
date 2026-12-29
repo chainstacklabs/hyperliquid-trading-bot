@@ -113,6 +113,8 @@ class GridTradingBot:
                 "account_address": self.config.exchange.account_address,
                 "leverage": self.config.exchange.leverage,
                 "margin_mode": self.config.exchange.margin_mode or "isolated",
+                "builder_address": self.config.exchange.builder_address,
+                "builder_fee": self.config.exchange.builder_fee,
             },
             "strategy": {
                 "type": "basic_grid",  # Default to basic grid

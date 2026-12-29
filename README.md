@@ -139,6 +139,27 @@ Accounts in standard mode keep a separate balance for each perp dex, so move USD
 
 Use a separate account or subaccount for the bot. On shutdown and when it rebalances, it cancels every open order the account has on that dex, including orders you placed yourself.
 
+### **Builder codes**
+
+A builder code sends a small fee from each fill to an address you choose. Apps and bot operators use it to earn from the orders they place for users. It is off unless you set both values:
+
+```yaml
+exchange:
+  builder_address: "0x..."  # Address that receives the fee
+  builder_fee: 10           # Tenths of a basis point: 10 = 0.01%. Max 100 on perps
+```
+
+The trading account pays the fee on top of Hyperliquid's own fees, and it must approve the builder first. The approval is signed by the main wallet, not an agent / API wallet:
+
+```bash
+uv run learning_examples/04_trading/approve_builder_fee.py 0xBUILDER 10            # show the approved fee
+uv run learning_examples/04_trading/approve_builder_fee.py 0xBUILDER 10 --approve  # approve it
+```
+
+The script uses the main wallet's key from `.env` and shows the approval for that wallet's own address, on testnet. Add `--mainnet` for a mainnet account. If the bot trades with an agent wallet, run the script with the main wallet's key, not the agent's.
+
+At startup the bot reads the approved fee and doesn't start if it is lower than `builder_fee`. Hyperliquid requires the builder address to hold at least 100 USDC in its perps account.
+
 ## 📚 Learning examples
 
 Master the Hyperliquid API with standalone educational scripts:
@@ -156,6 +177,7 @@ uv run learning_examples/03_account_info/get_open_orders.py
 # Trading operations
 uv run learning_examples/04_trading/place_limit_order.py
 uv run learning_examples/04_trading/cancel_orders.py
+uv run learning_examples/04_trading/approve_builder_fee.py 0xBUILDER 10
 
 # Real-time data
 uv run learning_examples/01_websockets/realtime_prices.py

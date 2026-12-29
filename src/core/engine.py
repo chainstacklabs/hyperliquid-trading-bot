@@ -140,6 +140,11 @@ class TradingEngine:
 
         if await self.exchange.connect():
             self.logger.info("✅ Exchange adapter connected")
+            try:
+                await self.exchange.check_builder_fee()
+            except Exception as e:
+                self.logger.error(f"❌ Builder code: {e}")
+                return False
             leverage = exchange_config.get("leverage")
             if leverage is not None:
                 margin_mode = exchange_config.get("margin_mode", "isolated")
