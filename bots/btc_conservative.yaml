@@ -22,7 +22,9 @@ exchange:
                               # account must approve the fee first.
 
 account:
-  max_allocation_pct: 10.0  # Uses only 10% of total account (range: 1-100%)
+  max_allocation_pct: 10.0  # Percent of the balance at startup (range: 1-100%).
+                            # $1,000 at 10% = $100 across the whole grid, and the
+                            # grid needs at least $21
 
 grid:
   symbol: "BTC"    # Trading pair symbol (e.g., "BTC", "ETH", "SOL")

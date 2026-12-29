@@ -71,7 +71,7 @@ exchange:
   # margin_mode: "isolated"  # Optional. "isolated" (default) or "cross"
 
 account:
-  max_allocation_pct: 10.0  # Use only 10% of account balance
+  max_allocation_pct: 10.0  # Grid size as % of account balance (1-100%)
 
 grid:
   symbol: "BTC"
@@ -99,6 +99,12 @@ risk_management:
 monitoring:
   log_level: "INFO"       # DEBUG/INFO/WARNING/ERROR
 ```
+
+### **Grid size**
+
+At startup the bot reads the account balance and spreads `max_allocation_pct` of it across the grid. With $1,000 and 10%, the whole grid is $100 of orders. The size stays the same until you restart the bot.
+
+Each level needs at least $10.50, so a small balance gets fewer levels. Below $21 in total the bot places no orders: raise `max_allocation_pct` or add funds. At 10% you need a balance of at least $210.
 
 ### **Stocks and commodities**
 

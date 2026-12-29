@@ -102,6 +102,8 @@ class TradingEngine:
             if not await self._initialize_market_data():
                 return False
 
+            await self._size_allocation()
+
             # Initialize strategy
             if not self._initialize_strategy():
                 return False
@@ -171,6 +173,20 @@ class TradingEngine:
         else:
             self.logger.error("❌ Failed to connect to market data")
             return False
+
+    async def _size_allocation(self) -> None:
+        """Turn the configured allocation percentage into USD"""
+
+        strategy_config = self.config.get("strategy", {})
+        pct = strategy_config.get("allocation_pct")
+        if pct is None:
+            return
+        balance = await self.exchange.get_balance("USD")
+        strategy_config["total_allocation"] = balance.total * pct / 100
+        self.logger.info(
+            f"💰 Allocation: ${strategy_config['total_allocation']:.2f} "
+            f"({pct}% of ${balance.total:.2f})"
+        )
 
     def _initialize_strategy(self) -> bool:
         """Initialize trading strategy"""
