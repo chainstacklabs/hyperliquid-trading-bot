@@ -11,8 +11,7 @@ from hyperliquid.info import Info
 
 load_dotenv()
 
-# You can only use this endpoint on the official Hyperliquid public API.
-# It is not available through Chainstack, as the open-source node implementation does not support it yet.
+# Uses the public API. Chainstack nodes serve openOrders too.
 BASE_URL = os.getenv("HYPERLIQUID_TESTNET_PUBLIC_BASE_URL")
 WALLET_ADDRESS = os.getenv("TESTNET_WALLET_ADDRESS")
 # HIP-3: optional builder-deployed dex name. Empty = main perp.

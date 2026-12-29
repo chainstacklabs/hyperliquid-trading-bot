@@ -97,7 +97,8 @@ class HyperliquidEndpointRouter:
 
     # Static compatibility matrix - which methods work with which endpoint types
     METHOD_COMPATIBILITY = {
-        # Info API methods - work with both public and Chainstack
+        # Info API methods. Chainstack serves part of them, see
+        # CHAINSTACK_UNSERVED_INFO_METHODS below
         "all_mids": [EndpointType.INFO],
         "user_state": [EndpointType.INFO],
         "spot_user_state": [EndpointType.INFO],
@@ -159,22 +160,41 @@ class HyperliquidEndpointRouter:
         "subscribe_user_events": [EndpointType.WEBSOCKET],
     }
 
-    # Methods known to be unsupported on a given provider for a given network.
-    # Probed against Chainstack testnet 2026-05-11: this subset of /info methods
-    # returns HTTP 422 upstream. Public endpoint handles them.
+    # Info requests a Chainstack node does not serve: Hyperliquid's node
+    # software lacks them, so they return HTTP 422 and go to the public API.
+    # Names are SDK Info method names. Source: the method table at
+    # https://docs.chainstack.com/docs/hyperliquid-methods, checked against a
+    # mainnet node on 2026-12-29.
+    CHAINSTACK_UNSERVED_INFO_METHODS: Set[str] = {
+        "all_mids",
+        "l2_snapshot",
+        "candles_snapshot",
+        "meta_and_asset_ctxs",
+        "spot_meta_and_asset_ctxs",
+        "funding_history",
+        "user_fills",
+        "user_fills_by_time",
+        "user_funding_history",
+        "user_non_funding_ledger_updates",
+        "user_twap_slice_fills",
+        "historical_orders",
+        "query_order_by_oid",
+        "query_order_by_cloid",
+        "query_referral_state",
+        "portfolio",
+        "delegator_history",
+        "user_staking_rewards",
+        "l2_book",
+        "candles",
+        "predicted_fundings",
+        "all_dexs_asset_ctxs",
+    }
+
+    # Per provider and network (True = testnet). user_state returned 422 on
+    # Chainstack testnet on 2026-05-11 and is served on mainnet.
     PROVIDER_INCOMPATIBLE_METHODS: Dict[Tuple["Provider", bool], Set[str]] = {
-        (Provider.CHAINSTACK, True): {
-            "all_mids",
-            "user_state",
-            "l2_book",
-            "meta_and_asset_ctxs",
-            "spot_meta_and_asset_ctxs",
-            "predicted_fundings",
-            "all_dexs_asset_ctxs",
-            "candles",
-            "candles_snapshot",
-        },
-        (Provider.CHAINSTACK, False): set(),
+        (Provider.CHAINSTACK, True): CHAINSTACK_UNSERVED_INFO_METHODS | {"user_state"},
+        (Provider.CHAINSTACK, False): CHAINSTACK_UNSERVED_INFO_METHODS,
     }
 
     # Provider priority for each endpoint type (first = preferred)
