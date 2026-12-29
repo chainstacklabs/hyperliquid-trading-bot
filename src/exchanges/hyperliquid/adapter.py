@@ -18,6 +18,7 @@ from interfaces.exchange import (
     MarketInfo,
 )
 from core.endpoint_router import get_endpoint_router, redact_address, redact_url
+from utils.exceptions import ExchangeError
 
 
 class HyperliquidAdapter(ExchangeAdapter):
@@ -43,6 +44,8 @@ class HyperliquidAdapter(ExchangeAdapter):
         expires_after_ms: Optional[int] = None,
         expires_after_ttl_ms: Optional[int] = None,
         default_priority_fee_bps: Optional[int] = None,
+        builder_address: Optional[str] = None,
+        builder_fee: Optional[int] = None,
     ):
         super().__init__("Hyperliquid")
         self.private_key = private_key
@@ -57,6 +60,9 @@ class HyperliquidAdapter(ExchangeAdapter):
         # HIP-3 builder-deployed perp dex name; None = main perp dex (default).
         # Per-call dex overrides are also accepted on get_balance/positions etc.
         self.dex = dex
+
+        self.builder_address = builder_address.lower() if builder_address else None
+        self.builder_fee = builder_fee
 
         # SDK 0.12.0+ expires_after for signed L1 actions. Two modes (TTL has
         # precedence when both are set):
@@ -434,7 +440,9 @@ class HyperliquidAdapter(ExchangeAdapter):
                 )
             )
 
-        result = self.exchange.bulk_orders(requests, grouping="positionTpsl")
+        result = self.exchange.bulk_orders(
+            requests, builder=self._builder(), grouping="positionTpsl"
+        )
         if not (result and result.get("status") == "ok"):
             raise RuntimeError(f"register_position_tpsl failed: {result}")
         errors = self._order_errors(result)
@@ -609,7 +617,10 @@ class HyperliquidAdapter(ExchangeAdapter):
                             f"not reduce a position of size {current.size}"
                         )
                     result = self.exchange.market_close(
-                        coin=order.asset, sz=rounded_size, slippage=0.05
+                        coin=order.asset,
+                        sz=rounded_size,
+                        slippage=0.05,
+                        builder=self._builder(),
                     )
                 else:
                     result = self.exchange.market_open(
@@ -617,6 +628,7 @@ class HyperliquidAdapter(ExchangeAdapter):
                         is_buy=is_buy,
                         sz=rounded_size,
                         slippage=0.05,
+                        builder=self._builder(),
                     )
             else:
                 rounded_price = self._round_price(
@@ -637,7 +649,7 @@ class HyperliquidAdapter(ExchangeAdapter):
                         "reduce_only": order.reduce_only,
                     }
                     result = self.exchange.bulk_orders(
-                        [request], grouping=grouping_arg
+                        [request], builder=self._builder(), grouping=grouping_arg
                     )
                 else:
                     result = self.exchange.order(
@@ -647,6 +659,7 @@ class HyperliquidAdapter(ExchangeAdapter):
                         limit_px=rounded_price,
                         order_type=limit_order_type,
                         reduce_only=order.reduce_only,
+                        builder=self._builder(),
                     )
 
             if result and result.get("status") == "ok":
@@ -935,7 +948,9 @@ class HyperliquidAdapter(ExchangeAdapter):
 
             close_size = self._round_size(asset, close_size, dex=resolved_dex)
 
-            result = self.exchange.market_close(coin=asset, sz=close_size)
+            result = self.exchange.market_close(
+                coin=asset, sz=close_size, builder=self._builder()
+            )
 
             if (
                 result
@@ -951,6 +966,33 @@ class HyperliquidAdapter(ExchangeAdapter):
         except Exception as e:
             print(f"❌ Error closing position {asset}: {e}")
             return False
+
+    def _builder(self) -> Optional[Dict[str, Any]]:
+        if not self.builder_address:
+            return None
+        return {"b": self.builder_address, "f": self.builder_fee}
+
+    async def check_builder_fee(self) -> None:
+        """Raise unless the account has approved the configured builder fee."""
+        if not self.builder_address:
+            return
+        if not self.is_connected:
+            raise RuntimeError("Not connected to exchange")
+        approved = self.exchange.info.post(
+            "/info",
+            {
+                "type": "maxBuilderFee",
+                "user": self.account_address,
+                "builder": self.builder_address,
+            },
+        )
+        if not isinstance(approved, int) or approved < self.builder_fee:
+            raise ExchangeError(
+                f"account {redact_address(self.account_address)} has approved a builder fee "
+                f"of {approved} for {self.builder_address}, below the configured "
+                f"{self.builder_fee} (tenths of a basis point). Approve it from the main "
+                "wallet first: learning_examples/04_trading/approve_builder_fee.py"
+            )
 
     async def get_account_metrics(
         self, dex: Optional[str] = None

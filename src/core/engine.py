@@ -139,6 +139,11 @@ class TradingEngine:
 
         if await self.exchange.connect():
             self.logger.info("✅ Exchange adapter connected")
+            try:
+                await self.exchange.check_builder_fee()
+            except Exception as e:
+                self.logger.error(f"❌ Builder code: {e}")
+                return False
             return True
         else:
             self.logger.error("❌ Failed to connect to exchange")

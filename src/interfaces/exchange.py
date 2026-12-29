@@ -231,6 +231,10 @@ class ExchangeAdapter(ABC):
         """
         return False
 
+    async def check_builder_fee(self) -> None:
+        """Raise if a configured builder fee is not approved. No-op by default."""
+        return None
+
     async def get_account_metrics(self) -> Dict[str, Any]:
         """
         Get account-level metrics for risk assessment.

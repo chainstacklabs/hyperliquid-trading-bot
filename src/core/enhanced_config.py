@@ -6,6 +6,7 @@ All assumptions are explicit and user-configurable.
 No magic numbers hidden from users.
 """
 
+import re
 import math
 from dataclasses import dataclass, field
 from typing import Dict, Any, Optional, Literal, Union
@@ -252,15 +253,30 @@ class ExchangeConfig:
     `dex` selects a HIP-3 builder-deployed perp dex at adapter level
     (None = main perp dex). Bot strategies may further narrow per-symbol
     via GridConfig.dex.
+
+    `builder_address` and `builder_fee` attach a builder code to every order.
+    The fee is in tenths of a basis point (10 = 0.01%) and goes to the builder
+    address on each fill. Both unset means no builder code.
     """
 
     type: str = "hyperliquid"  # Exchange type (hyperliquid, hl, etc.)
     testnet: bool = True  # Use testnet for development
     dex: Optional[str] = None
     account_address: Optional[str] = None
+    builder_address: Optional[str] = None
+    builder_fee: Optional[int] = None
 
     def validate(self) -> None:
         """Validate exchange configuration"""
+        if (self.builder_address is None) != (self.builder_fee is None):
+            raise ValueError("builder_address and builder_fee must be set together")
+        if self.builder_address is not None:
+            if not re.fullmatch(r"0x[0-9a-fA-F]{40}", str(self.builder_address)):
+                raise ValueError("builder_address must be a 0x address with 40 hex digits")
+            if type(self.builder_fee) is not int or not 1 <= self.builder_fee <= 1000:
+                raise ValueError(
+                    "builder_fee must be a whole number from 1 to 1000, in tenths of a basis point"
+                )
         if not self.type:
             raise ValueError("exchange type cannot be empty")
         if self.dex is not None:
