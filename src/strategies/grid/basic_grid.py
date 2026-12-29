@@ -125,7 +125,9 @@ class BasicGridStrategy(TradingStrategy):
             signals.extend(self._initialize_grid(current_price, balance))
 
         # Check if rebalancing is needed
-        elif self.state == GridState.ACTIVE and self._should_rebalance(current_price):
+        elif self.state == GridState.REBALANCING or (
+            self.state == GridState.ACTIVE and self._should_rebalance(current_price)
+        ):
             signals.extend(self._rebalance_grid(current_price, balance))
 
         return signals
@@ -264,6 +266,13 @@ class BasicGridStrategy(TradingStrategy):
         self.last_rebalance_time = time.time()
 
         return cancel_signals + init_signals
+
+    def on_error(self, error: Exception, context: Dict[str, Any]) -> None:
+        """Retry the rebalance on the next price if the old grid is still live"""
+
+        signal = context.get("signal")
+        if signal and signal.metadata.get("action") == "cancel_all":
+            self.state = GridState.REBALANCING
 
     def on_trade_executed(
         self, signal: TradingSignal, executed_price: float, executed_size: float
