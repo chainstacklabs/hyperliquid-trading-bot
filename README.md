@@ -71,7 +71,7 @@ exchange:
   # margin_mode: "isolated"  # Optional. "isolated" (default) or "cross"
 
 account:
-  max_allocation_pct: 10.0  # Grid size as % of account balance (1-100%)
+  max_allocation_pct: 10.0  # Grid size as % of account balance
 
 grid:
   symbol: "BTC"
@@ -105,6 +105,15 @@ monitoring:
 At startup the bot reads the account balance and spreads `max_allocation_pct` of it across the grid. With $1,000 and 10%, the whole grid is $100 of orders. On trade.xyz markets, accounts in standard mode use the balance on the `xyz` dex. The size stays the same until you restart the bot.
 
 Each level needs at least $10.50, so a small balance gets fewer levels. Below $21 in total the bot places no orders: raise `max_allocation_pct` or add funds. At 10% you need a balance of at least $210.
+
+`max_allocation_pct` can go up to 50. To use more, lower the reserve, which is 50% by default:
+
+```yaml
+grid:
+  position_sizing:
+    auto:
+      balance_reserve_pct: 20.0  # Allows max_allocation_pct up to 80
+```
 
 ### **Stocks and commodities**
 
