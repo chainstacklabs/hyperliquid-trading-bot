@@ -36,7 +36,11 @@ class FakeVenue:
             "spotMeta": {"tokens": [], "universe": []},
             "perpDexs": [None],
             "meta": {"universe": [{"name": "BTC", "szDecimals": 5}]},
-            "clearinghouseState": {"assetPositions": []},
+            "userAbstraction": "default",
+            "clearinghouseState": {
+                "marginSummary": {"accountValue": "1000", "totalMarginUsed": "0"},
+                "assetPositions": [],
+            },
             "openOrders": [
                 {"coin": "BTC", "oid": oid, "side": "B", "sz": "0.001", "limitPx": price}
                 for oid, price in self.orders.items()
@@ -76,6 +80,7 @@ def test_new_grid_waits_until_the_old_one_is_cancelled(monkeypatch, fault):
 
         await tick(100_000)
         old_grid = set(venue.orders)
+        assert len(old_grid) == 4
         venue.fault = fault
         await tick(120_000)
         assert set(venue.orders) <= old_grid

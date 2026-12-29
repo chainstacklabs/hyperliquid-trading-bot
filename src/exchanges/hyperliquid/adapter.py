@@ -5,7 +5,7 @@ Clean implementation of Hyperliquid integration using the exchange interface.
 Technical implementation separated from business logic.
 """
 
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 import time
 
 from interfaces.exchange import (
@@ -93,6 +93,8 @@ class HyperliquidAdapter(ExchangeAdapter):
         self._perp_sz_decimals: Dict[tuple, int] = {}
         self._spot_sz_decimals: Dict[str, int] = {}
         self._known_dexes: List[str] = [""]  # "" = main
+        self._collateral_tokens: Dict[str, int] = {}
+        self._account_mode: Optional[str] = None
 
     async def connect(self) -> bool:
         """Connect to Hyperliquid with smart endpoint routing"""
@@ -253,6 +255,7 @@ class HyperliquidAdapter(ExchangeAdapter):
             return
         try:
             meta = self.info.meta(dex=dex_name)
+            self._collateral_tokens[dex_name] = meta.get("collateralToken", 0)
             for asset_info in meta.get("universe", []):
                 name = asset_info.get("name")
                 if name is not None:
@@ -494,6 +497,7 @@ class HyperliquidAdapter(ExchangeAdapter):
         print("🔌 Disconnected from Hyperliquid")
 
     PERP_QUOTE_ALIASES = {"USD", "USDC", "USDC_PERP"}
+    SPOT_COLLATERAL_MODES = frozenset({"unifiedAccount", "portfolioMargin"})
 
     async def get_balance(
         self, asset: str, dex: Optional[str] = None
@@ -501,9 +505,9 @@ class HyperliquidAdapter(ExchangeAdapter):
         """Get account balance for an asset.
 
         Asset names in PERP_QUOTE_ALIASES (USD / USDC / USDC_PERP) return the
-        cross-margin account value for the selected `dex` (defaults to the
-        adapter's configured dex; "" / None == main perp dex). Any other
-        name reads spot_user_state and ignores `dex`.
+        account value for the selected `dex`, isolated margin included
+        (defaults to the adapter's configured dex; "" / None == main perp
+        dex). Any other name reads spot_user_state and ignores `dex`.
         """
         if not self.is_connected:
             raise RuntimeError("Not connected to exchange")
@@ -512,10 +516,11 @@ class HyperliquidAdapter(ExchangeAdapter):
             address = self.account_address
 
             if asset.upper() in self.PERP_QUOTE_ALIASES:
-                user_state = self.info.user_state(address, dex=self._dex_arg(dex))
-                summary = user_state.get("crossMarginSummary", {})
-                account_value = float(summary.get("accountValue", 0))
-                margin_used = float(summary.get("totalMarginUsed", 0))
+                resolved_dex = self._dex_arg(dex)
+                user_state = self.info.user_state(address, dex=resolved_dex)
+                account_value, margin_used = self._account_value(
+                    user_state, resolved_dex
+                )
                 available = max(0.0, account_value - margin_used)
                 return Balance(
                     asset=asset,
@@ -539,6 +544,28 @@ class HyperliquidAdapter(ExchangeAdapter):
 
         except Exception as e:
             raise RuntimeError(f"Failed to get {asset} balance: {e}")
+
+    def _account_value(
+        self, user_state: Dict[str, Any], dex: str
+    ) -> Tuple[float, float]:
+        """Return (account value, margin used), isolated margin included.
+
+        Unified and portfolio margin accounts keep their collateral in the
+        spot balance, which already includes perp margin and unrealized PnL.
+        """
+        if self._account_mode is None:
+            self._account_mode = self.exchange.info.post(
+                "/info", {"type": "userAbstraction", "user": self.account_address}
+            )
+        if self._account_mode in self.SPOT_COLLATERAL_MODES:
+            self._ensure_dex_meta(dex)
+            token = self._collateral_tokens.get(dex, 0)
+            for balance in self.info.spot_user_state(self.account_address)["balances"]:
+                if balance["token"] == token:
+                    return float(balance["total"]), float(balance["hold"])
+            return 0.0, 0.0
+        summary = user_state["marginSummary"]
+        return float(summary["accountValue"]), float(summary["totalMarginUsed"])
 
     async def get_market_price(
         self, asset: str, dex: Optional[str] = None
@@ -1034,12 +1061,7 @@ class HyperliquidAdapter(ExchangeAdapter):
             resolved_dex = self._dex_arg(dex)
             user_state = self.info.user_state(self.account_address, dex=resolved_dex)
 
-            total_value = 0.0
-            margin_used = 0.0
-            if "crossMarginSummary" in user_state:
-                margin_summary = user_state["crossMarginSummary"]
-                total_value = float(margin_summary.get("accountValue", 0))
-                margin_used = float(margin_summary.get("totalMarginUsed", 0))
+            total_value, _ = self._account_value(user_state, resolved_dex)
 
             unrealized_pnl = sum(
                 float(p.get("position", {}).get("unrealizedPnl", 0))
