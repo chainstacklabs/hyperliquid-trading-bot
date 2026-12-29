@@ -25,7 +25,7 @@ NETWORKS = {
     True: (
         "mainnet",
         "HYPERLIQUID_MAINNET_PRIVATE_KEY",
-        os.getenv("HYPERLIQUID_MAINNET_PUBLIC_BASE_URL") or "https://api.hyperliquid.xyz",
+        os.getenv("HYPERLIQUID_PUBLIC_BASE_URL") or "https://api.hyperliquid.xyz",
     ),
 }
 MAX_PERP_FEE = 100
