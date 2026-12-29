@@ -231,6 +231,19 @@ class ExchangeAdapter(ABC):
         """
         return False
 
+    async def set_leverage(
+        self, asset: str, leverage: int, margin_mode: str = "isolated"
+    ) -> None:
+        """
+        Set leverage and margin mode for an asset. Raises if it can't be set.
+
+        Args:
+            asset: Asset symbol
+            leverage: Leverage as a whole number
+            margin_mode: "isolated" or "cross"
+        """
+        raise NotImplementedError(f"{self.exchange_name} can't set leverage")
+
     async def get_account_metrics(self) -> Dict[str, Any]:
         """
         Get account-level metrics for risk assessment.

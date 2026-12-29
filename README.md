@@ -65,6 +65,11 @@ Bot configurations use YAML format with comprehensive parameter documentation:
 name: "btc_conservative_clean"
 active: true  # Enable/disable this strategy
 
+exchange:
+  testnet: true
+  # leverage: 2              # Optional. Set on the account before the first order
+  # margin_mode: "isolated"  # Optional. "isolated" (default) or "cross"
+
 account:
   max_allocation_pct: 10.0  # Use only 10% of account balance
 
@@ -110,6 +115,26 @@ A ready-made example is in `bots/xyz_nvda_conservative.yaml`:
 uv run src/run_bot.py bots/xyz_nvda_conservative.yaml
 ```
 
+### **Private companies**
+
+trade.xyz also lists perps on private companies, such as `xyz:OPENAI`, `xyz:ANDURIL`, and `xyz:STRIPE`. The price is the company's implied valuation in billions of USD. You don't own any shares, and there is no public share price behind these markets: trade.xyz sets the starting price, and the market's own trading moves it from there.
+
+See them all with live valuations, spreads, and order book depth. This needs no key or account:
+
+```bash
+uv run learning_examples/02_market_data/get_private_company_markets.py
+```
+
+`bots/xyz_openai.yaml` is a ready-made grid for OpenAI:
+
+```bash
+uv run src/run_bot.py bots/xyz_openai.yaml
+```
+
+> ⚠️ These markets are not on testnet, so this bot trades real money on mainnet and needs `HYPERLIQUID_MAINNET_PRIVATE_KEY` in `.env`. Prices can move fast and order books are thin, so a stop loss can fill far from its price. trade.xyz is not available in the US and other restricted jurisdictions.
+
+### **Before you trade on trade.xyz**
+
 Accounts in standard mode keep a separate balance for each perp dex, so move USDC to the `xyz` dex before trading.
 
 Use a separate account or subaccount for the bot. On shutdown and when it rebalances, it cancels every open order the account has on that dex, including orders you placed yourself.
@@ -122,6 +147,7 @@ Master the Hyperliquid API with standalone educational scripts:
 # Market data and pricing
 uv run learning_examples/02_market_data/get_all_prices.py
 uv run learning_examples/02_market_data/get_market_metadata.py
+uv run learning_examples/02_market_data/get_private_company_markets.py
 
 # Account information
 uv run learning_examples/03_account_info/get_user_state.py

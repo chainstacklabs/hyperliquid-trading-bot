@@ -111,6 +111,8 @@ class GridTradingBot:
                 "testnet": self.config.exchange.testnet,
                 "dex": self.config.resolve_dex(),
                 "account_address": self.config.exchange.account_address,
+                "leverage": self.config.exchange.leverage,
+                "margin_mode": self.config.exchange.margin_mode or "isolated",
             },
             "strategy": {
                 "type": "basic_grid",  # Default to basic grid
