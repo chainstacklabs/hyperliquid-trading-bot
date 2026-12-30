@@ -267,6 +267,16 @@ class ExchangeAdapter(ABC):
         """Raise if a configured builder fee is not approved. No-op by default."""
         return None
 
+    async def get_book_depth(self, asset: str, enough: float) -> float:
+        """
+        USD of orders within 1% of the price, on the thinner side of the book.
+
+        Args:
+            asset: Asset symbol
+            enough: Depth in USD above which the caller needs no exact figure
+        """
+        return float("inf")
+
     async def get_account_metrics(self) -> Dict[str, Any]:
         """
         Get account-level metrics for risk assessment.

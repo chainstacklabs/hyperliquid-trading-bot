@@ -6,7 +6,9 @@ Technical implementation separated from business logic.
 """
 
 import asyncio
+import base64
 import json
+import zlib
 from typing import Dict, List, Optional, Callable, Any
 import time
 
@@ -44,10 +46,8 @@ class HyperliquidMarketData:
         # Endpoint router for smart routing
         self.endpoint_router = get_endpoint_router(testnet)
 
-        # HIP-3 dex tracking: which dex an asset is subscribed via, and which
-        # dex-scoped allMids subscriptions have already been sent.
-        self._asset_dex: Dict[str, str] = {}
-        self._dex_subscriptions: set = set()
+        self._price_feed_requested = False
+        self._contexts: Dict[str, Dict[str, Any]] = {}
 
         # Generic channel subscription state. Callbacks are keyed by
         # (type, coin) so multiple per-coin subscriptions on the same channel
@@ -109,49 +109,28 @@ class HyperliquidMarketData:
         print("🔌 Disconnected from Hyperliquid WebSocket")
 
     async def subscribe_price_updates(
-        self,
-        asset: str,
-        callback: Callable[[MarketData], None],
-        dex: Optional[str] = None,
+        self, asset: str, callback: Callable[[MarketData], None]
     ) -> None:
-        """Subscribe to allMids price updates for an asset.
+        """Subscribe to price updates for an asset.
 
-        `dex` selects a HIP-3 dex; if not given and the asset name is
-        namespaced (e.g. "felix:CRCL"), the prefix is used. allMids on the
-        main dex returns spot mids too, so spot subscriptions stay there.
+        One fastAssetCtxs subscription covers spot and every perp dex.
         """
-        resolved_dex = (
-            dex
-            if dex is not None
-            else (
-                asset.split(":", 1)[0]
-                if ":" in asset and not asset.startswith("@")
-                else ""
-            )
-        )
-        self._asset_dex[asset] = resolved_dex
-
-        if asset not in self.price_callbacks:
-            self.price_callbacks[asset] = []
-        self.price_callbacks[asset].append(callback)
+        self.price_callbacks.setdefault(asset, []).append(callback)
         self.subscribed_assets.add(asset)
 
-        if (
-            self.ws
-            and self.running
-            and resolved_dex not in self._dex_subscriptions
-        ):
-            subscription: Dict[str, Any] = {"type": "allMids"}
-            if resolved_dex:
-                subscription["dex"] = resolved_dex
-            await self.ws.send(
-                json.dumps({"method": "subscribe", "subscription": subscription})
-            )
-            self._dex_subscriptions.add(resolved_dex)
+        if self.ws and self.running and not self._price_feed_requested:
+            await self._request_price_feed()
 
-        print(
-            f"📊 Subscribed to {asset} price updates (dex={resolved_dex or 'main'})"
+        print(f"📊 Subscribed to {asset} price updates")
+
+    async def _request_price_feed(self) -> None:
+        self._contexts.clear()
+        await self.ws.send(
+            json.dumps(
+                {"method": "subscribe", "subscription": {"type": "fastAssetCtxs"}}
+            )
         )
+        self._price_feed_requested = True
 
     async def unsubscribe_price_updates(
         self, asset: str, callback: Callable[[MarketData], None]
@@ -246,6 +225,8 @@ class HyperliquidMarketData:
                         print(f"❌ Error processing message: {e}")
                         continue
 
+                raise ConnectionError("connection closed by the server")
+
             except Exception as e:
                 print(f"❌ WebSocket error: {e}")
                 self.ws = None
@@ -260,8 +241,8 @@ class HyperliquidMarketData:
         """Process incoming WebSocket message"""
 
         channel = data.get("channel")
-        if channel == "allMids":
-            await self._handle_price_update(data.get("data", {}))
+        if channel == "fastAssetCtxs":
+            await self._handle_price_update(data["data"])
             return
 
         # activeSpotAssetCtx is delivered under that channel name but callers
@@ -290,43 +271,41 @@ class HyperliquidMarketData:
             except Exception as e:
                 print(f"❌ Error in channel callback for {channel}: {e}")
 
-    async def _handle_price_update(self, price_data: Dict[str, Any]) -> None:
-        """Handle price update message"""
+    async def _handle_price_update(self, packed: str) -> None:
+        """Publish the price of every subscribed asset.
 
-        # Extract mids data (price_data structure: {"mids": {"BTC": "12345.67", "ETH": "3456.78", ...}})
-        mids = price_data.get("mids", {})
+        The first message is a snapshot and later ones hold only the fields that
+        changed. Unchanged prices are published too, so that risk checks and
+        retries keep running in a quiet market.
+        """
 
-        for asset, price_str in mids.items():
-            if asset in self.subscribed_assets:
+        update = json.loads(zlib.decompress(base64.b64decode(packed), wbits=-15))
+
+        for asset, changes in update.items():
+            self._contexts.setdefault(asset, {}).update(changes)
+
+        for asset in list(self.subscribed_assets):
+            context = self._contexts.get(asset, {})
+            price = context.get("midPx") or context.get("markPx")
+            if price is None:
+                continue
+
+            market_data = MarketData(
+                asset=asset,
+                price=float(price),
+                volume_24h=0.0,
+                timestamp=time.time(),
+            )
+            self.latest_data[asset] = market_data
+
+            for callback in self.price_callbacks.get(asset, []):
                 try:
-                    price = float(price_str)
-                    timestamp = time.time()
-
-                    # Create MarketData object
-                    market_data = MarketData(
-                        asset=asset,
-                        price=price,
-                        volume_24h=0.0,  # Not provided in allMids
-                        timestamp=timestamp,
-                    )
-
-                    # Cache latest data
-                    self.latest_data[asset] = market_data
-
-                    # Notify callbacks
-                    if asset in self.price_callbacks:
-                        for callback in self.price_callbacks[asset]:
-                            try:
-                                # Check if callback is async
-                                if asyncio.iscoroutinefunction(callback):
-                                    asyncio.create_task(callback(market_data))
-                                else:
-                                    callback(market_data)
-                            except Exception as e:
-                                print(f"❌ Error in price callback: {e}")
-
-                except (ValueError, TypeError) as e:
-                    print(f"❌ Invalid price data for {asset}: {e}")
+                    if asyncio.iscoroutinefunction(callback):
+                        asyncio.create_task(callback(market_data))
+                    else:
+                        callback(market_data)
+                except Exception as e:
+                    print(f"❌ Error in price callback: {e}")
 
     async def _reconnect(self) -> bool:
         """Reconnect to WebSocket without creating new tasks"""
@@ -348,24 +327,13 @@ class HyperliquidMarketData:
             return False
 
     async def _resubscribe_all(self) -> None:
-        """Replay every subscription (allMids per dex + generic channels)."""
+        """Replay the price feed and every generic channel subscription."""
 
         if not (self.ws and self.running):
             return
 
-        # Replay per-dex allMids subs.
-        prior_dexes = set(self._dex_subscriptions) or (
-            {""} if self.subscribed_assets else set()
-        )
-        self._dex_subscriptions.clear()
-        for d in prior_dexes:
-            subscription: Dict[str, Any] = {"type": "allMids"}
-            if d:
-                subscription["dex"] = d
-            await self.ws.send(
-                json.dumps({"method": "subscribe", "subscription": subscription})
-            )
-            self._dex_subscriptions.add(d)
+        if self.subscribed_assets:
+            await self._request_price_feed()
 
         # Replay generic channels (bbo, activeAssetCtx, ...).
         for sub in self._channel_subscriptions:
@@ -374,7 +342,7 @@ class HyperliquidMarketData:
             )
 
         print(
-            f"🔄 Re-subscribed: {len(prior_dexes)} dex(es), "
+            f"🔄 Re-subscribed: {len(self.subscribed_assets)} price(s), "
             f"{len(self._channel_subscriptions)} generic channel(s)"
         )
 

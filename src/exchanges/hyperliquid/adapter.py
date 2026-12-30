@@ -1055,6 +1055,39 @@ class HyperliquidAdapter(ExchangeAdapter):
         if result.get("status") != "ok":
             raise ExchangeError(result.get("response", result))
 
+    BOOK_LEVELS = 20
+    DEPTH_BAND = 0.01
+
+    async def get_book_depth(self, asset: str, enough: float) -> float:
+        """USD of orders within 1% of the price, on the thinner side of the book.
+
+        A book has at most 20 levels per side. If they end inside the band and
+        add up to less than `enough`, read it again with wider levels.
+        """
+        if not self.is_connected:
+            raise RuntimeError("Not connected to exchange")
+        mid, depth = None, 0.0
+        for figures in (None, 4, 3):
+            request = {"type": "l2Book", "coin": asset}
+            if figures:
+                request["nSigFigs"] = figures
+            sides = [
+                [(float(level["px"]), float(level["sz"])) for level in side]
+                for side in self.exchange.info.post("/info", request)["levels"]
+            ]
+            if not all(sides):
+                return depth
+            if mid is None:
+                mid = (sides[0][0][0] + sides[1][0][0]) / 2
+            inside = [
+                [px * sz for px, sz in side if abs(px / mid - 1) <= self.DEPTH_BAND]
+                for side in sides
+            ]
+            depth = max(depth, min(map(sum, inside)))
+            if depth >= enough or all(len(side) < self.BOOK_LEVELS for side in inside):
+                break
+        return depth
+
     def _builder(self) -> Optional[Dict[str, Any]]:
         if not self.builder_address:
             return None

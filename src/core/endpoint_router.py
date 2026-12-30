@@ -146,7 +146,7 @@ class HyperliquidEndpointRouter:
         "eth_getBlockByNumber": [EndpointType.EVM],
         "eth_getTransactionReceipt": [EndpointType.EVM],
         # WebSocket subscriptions (2025-2026)
-        "subscribe_price": [EndpointType.WEBSOCKET],  # allMids
+        "subscribe_price": [EndpointType.WEBSOCKET],  # fastAssetCtxs
         "subscribe_bbo": [EndpointType.WEBSOCKET],  # SDK 0.15+
         "subscribe_active_asset_ctx": [EndpointType.WEBSOCKET],  # SDK 0.16+
         "subscribe_active_asset_data": [EndpointType.WEBSOCKET],  # SDK 0.16+
@@ -209,9 +209,8 @@ class HyperliquidEndpointRouter:
             Provider.PUBLIC,
         ],  # Prefer Chainstack for EVM
         EndpointType.WEBSOCKET: [
-            Provider.CHAINSTACK,
-            Provider.PUBLIC,
-        ],  # Prefer Chainstack for WS
+            Provider.PUBLIC
+        ],  # Hyperliquid nodes don't stream market data
     }
 
     def __init__(self, testnet: bool = True):
@@ -245,7 +244,6 @@ class HyperliquidEndpointRouter:
             ("PUBLIC_EVM_URL", Provider.PUBLIC, EndpointType.EVM),
             ("CHAINSTACK_INFO_URL", Provider.CHAINSTACK, EndpointType.INFO),
             ("CHAINSTACK_EVM_URL", Provider.CHAINSTACK, EndpointType.EVM),
-            ("CHAINSTACK_WS_URL", Provider.CHAINSTACK, EndpointType.WEBSOCKET),
         ]
 
         for env_suffix, provider, endpoint_type in endpoint_mappings:

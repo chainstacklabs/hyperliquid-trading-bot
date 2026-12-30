@@ -146,11 +146,15 @@ uv run learning_examples/02_market_data/get_private_company_markets.py
 uv run src/run_bot.py bots/xyz_openai.yaml
 ```
 
-> ⚠️ These markets are not on testnet, so this bot trades real money on mainnet and needs `HYPERLIQUID_MAINNET_PRIVATE_KEY` in `.env`. Prices can move fast and order books are thin, so a stop loss can fill far from its price. trade.xyz is not available in the US and other restricted jurisdictions.
+> ⚠️ These markets are not on testnet, so this bot trades real money on mainnet and needs `HYPERLIQUID_MAINNET_PRIVATE_KEY` in `.env`. Prices can move fast and order books are thin, so a stop loss can fill far from its price. trade.xyz is not available in the US, Canada, the UK, and other restricted jurisdictions.
 
 ### **Before you trade on trade.xyz**
 
 Accounts in standard mode keep a separate balance for each perp dex, so move USDC to the `xyz` dex before trading.
+
+At startup on mainnet the bot compares the grid with the order book. It doesn't start if the grid is larger than 10% of the orders within 1% of the price, on the thinner side of the book. Lower `max_allocation_pct` or choose a deeper market. On testnet, or if you already have a position in that market, it only warns.
+
+Trading runs around the clock, but the outside price of a stock stops when its exchange closes. Until it reopens, the price moves with trade.xyz's own order book, within limits. It can jump at the open. On a stock split, trade.xyz settles open positions and cancels orders. The bot doesn't track trading hours, price limits, or splits, so check on it around those events.
 
 Use a separate account or subaccount for the bot. On shutdown and when it rebalances, it cancels every open order the account has on that dex, including orders you placed yourself.
 
