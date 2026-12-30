@@ -58,7 +58,7 @@ HYPERLIQUID_TESTNET=true               # Enable testnet mode
 ```
 
 **Optional Environment Variables** (see `.env.example` for full list):
-- `HYPERLIQUID_{TESTNET,MAINNET}_PUBLIC_{BASE,INFO,EXCHANGE,WS,EVM}_URL` and `..._CHAINSTACK_{INFO,EVM}_URL` - Provider endpoints. `endpoint_router.py` prefers Chainstack for INFO/EVM/WS when set; EXCHANGE (trading) always uses public; falls back to public on failure
+- `HYPERLIQUID_{TESTNET,MAINNET}_PUBLIC_{BASE,INFO,EXCHANGE,WS,EVM}_URL` and `..._CHAINSTACK_{INFO,EVM}_URL` - Provider endpoints. `endpoint_router.py` prefers Chainstack for INFO/EVM when set; EXCHANGE (trading) and WebSocket prices always use public; falls back to public on failure
 
 **Development Workflow:**
 1. Set up environment variables

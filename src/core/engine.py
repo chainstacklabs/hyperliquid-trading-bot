@@ -27,6 +27,7 @@ from interfaces.exchange import (
 )
 from exchanges.hyperliquid import HyperliquidMarketData
 from core.key_manager import key_manager
+from utils.exceptions import ExchangeError
 from core.risk_manager import RiskManager, RiskEvent, RiskAction, AccountMetrics
 
 
@@ -42,6 +43,10 @@ class TradingEngine:
 
     This is the main "bot" - clean and focused.
     """
+
+    PRICE_INTERVAL_S = 2
+    PRICE_TIMEOUT_S = 30
+    MAX_BOOK_SHARE = 0.1
 
     def __init__(self, config: Dict[str, Any]):
         self.config = config
@@ -82,6 +87,9 @@ class TradingEngine:
         self._realized_pnl = 0.0
         self._counted_fills: Set[int] = set()
         self._emergency_exit_done = False
+        self._latest_price: Optional[MarketData] = None
+        self._new_price = asyncio.Event()
+        self._price_task: Optional[asyncio.Task] = None
 
         # Setup logging
         self.logger = logging.getLogger(__name__)
@@ -108,6 +116,7 @@ class TradingEngine:
                 return False
 
             await self._size_allocation()
+            await self._check_liquidity()
 
             # Initialize strategy
             if not self._initialize_strategy():
@@ -192,6 +201,41 @@ class TradingEngine:
             f"💰 Allocation: ${strategy_config['total_allocation']:.2f} "
             f"({pct}% of ${balance.total:.2f})"
         )
+        dex = self._symbol.rpartition(":")[0]
+        if dex and balance.total <= 0:
+            self.logger.error(
+                f"❌ The {dex!r} balance is empty, so the bot can't trade {self._symbol}. "
+                f"Accounts in standard mode keep a separate balance for each perp dex: "
+                f"move USDC to {dex!r}, then restart the bot"
+            )
+
+    async def _check_liquidity(self) -> None:
+        """Raise if the grid is large next to the order book.
+
+        Only warns on testnet, where books are often empty, and when the account
+        already has a position that the bot should keep watching.
+        """
+
+        allocation = self.config.get("strategy", {}).get("total_allocation")
+        if not allocation:
+            return
+        needed = allocation / self.MAX_BOOK_SHARE
+        depth = await self.exchange.get_book_depth(self._symbol, needed)
+        if depth >= needed:
+            return
+        problem = (
+            f"{self._symbol} is too thin for a ${allocation:,.0f} grid: only "
+            f"${depth:,.0f} of orders within 1% of the price on the thinner side, "
+            f"and the grid should be at most {self.MAX_BOOK_SHARE:.0%} of that. "
+            f"Lower max_allocation_pct or choose a deeper market"
+        )
+        testnet = self.config.get("exchange", {}).get("testnet", True)
+        if not testnet and not any(
+            p.asset == self._symbol
+            for p in await self.exchange.get_positions(raise_on_error=True)
+        ):
+            raise ExchangeError(problem)
+        self.logger.warning(f"⚠️ {problem}")
 
     def _initialize_strategy(self) -> bool:
         """Initialize trading strategy"""
@@ -236,8 +280,9 @@ class TradingEngine:
 
         # Subscribe to market data for strategy asset
         await self.market_data.subscribe_price_updates(
-            self._symbol, self._handle_price_update
+            self._symbol, self._on_price
         )
+        self._price_task = asyncio.create_task(self._process_prices())
 
         # Subscribe to real fill events; on_trade_executed now fires when the
         # matching engine actually fills, not when an oid comes back from
@@ -259,6 +304,9 @@ class TradingEngine:
 
         self.running = False
         self.logger.info("🛑 Stopping trading engine")
+
+        if self._price_task:
+            self._price_task.cancel()
 
         # Stop strategy
         if self.strategy:
@@ -300,6 +348,30 @@ class TradingEngine:
             await self.exchange.disconnect()
 
         self.logger.info("✅ Trading engine stopped")
+
+    def _on_price(self, market_data: MarketData) -> None:
+        self._latest_price = market_data
+        self._new_price.set()
+
+    async def _process_prices(self) -> None:
+        """Handle the newest price, at most once per PRICE_INTERVAL_S.
+
+        Handling a price takes several API requests, so prices that arrive
+        meanwhile are skipped instead of queued.
+        """
+
+        while self.running:
+            try:
+                await asyncio.wait_for(self._new_price.wait(), self.PRICE_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                self.logger.error(
+                    f"❌ No {self._symbol} price for {self.PRICE_TIMEOUT_S} seconds, "
+                    f"so the bot is not trading. Check the connection and the symbol"
+                )
+                continue
+            self._new_price.clear()
+            await self._handle_price_update(self._latest_price)
+            await asyncio.sleep(self.PRICE_INTERVAL_S)
 
     async def _handle_price_update(self, market_data: MarketData) -> None:
         """Handle incoming price updates"""

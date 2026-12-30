@@ -2,7 +2,7 @@
 Lists trade.xyz perps on private companies such as OpenAI and Stripe, on mainnet.
 Shows implied valuation, move since the first trade, spread, and order book depth.
 Needs no key, account, or .env file. Uses the official Hyperliquid public API:
-Chainstack nodes serve perpCategories and perpAnnotation, but not
+Chainstack nodes serve perpDexs, perpCategories and perpAnnotation, but not
 metaAndAssetCtxs, l2Book, or candleSnapshot.
 """
 
@@ -17,7 +17,7 @@ load_dotenv()
 
 BASE_URL = os.getenv("HYPERLIQUID_PUBLIC_BASE_URL") or "https://api.hyperliquid.xyz"
 DEX = "xyz"
-CATEGORY = "preipo"
+FUNDING_MULTIPLIER = 0.005
 UNIT = "billions of USD"
 DEPTH_BAND = 0.01
 BOOK_LEVELS = 20
@@ -27,6 +27,22 @@ async def ask(client: httpx.AsyncClient, **payload):
     response = await client.post(f"{BASE_URL}/info", json=payload)
     response.raise_for_status()
     return response.json()
+
+
+def candidates(universe: list, multipliers: list) -> set:
+    """Return the open markets that share the private-company funding multiplier"""
+    multipliers = dict(multipliers)
+    return {
+        asset["name"]
+        for asset in universe
+        if float(multipliers.get(asset["name"], 1)) == FUNDING_MULTIPLIER
+        and not asset.get("isDelisted")
+    }
+
+
+def is_valuation(about: dict | None) -> bool:
+    """Keep new markets, which have no description yet, and drop prices per share"""
+    return about is None or UNIT in about["description"]
 
 
 def book_summary(bids: list, asks: list) -> tuple:
@@ -59,7 +75,7 @@ def depth_text(depth: tuple | None) -> str:
 async def get_market(client: httpx.AsyncClient, coin: str, ctx: dict) -> dict | None:
     """Return one market's numbers, or None if its price is not a valuation"""
     about = await ask(client, type="perpAnnotation", coin=coin)
-    if UNIT not in about["description"]:
+    if not is_valuation(about):
         return None
 
     candle_request = {
@@ -75,7 +91,7 @@ async def get_market(client: httpx.AsyncClient, coin: str, ctx: dict) -> dict | 
     spread, depth = book_summary(bids, asks)
 
     return {
-        "coin": coin,
+        "coin": coin if about else f"{coin} *",
         "valuation": price,
         "move": price / float(candles[0]["o"]) - 1 if candles else None,
         "spread": spread,
@@ -91,39 +107,43 @@ def percent(value: float | None, spec: str) -> str:
 
 async def main() -> None:
     async with httpx.AsyncClient(timeout=20) as client:
-        (meta, contexts), categories = await asyncio.gather(
+        (meta, contexts), dexes, categories = await asyncio.gather(
             ask(client, type="metaAndAssetCtxs", dex=DEX),
+            ask(client, type="perpDexs"),
             ask(client, type="perpCategories"),
         )
-        categories = dict(categories)
+        dex = next(d for d in dexes if d and d["name"] == DEX)
+        private = candidates(meta["universe"], dex["assetToFundingMultiplier"])
         listed = list(zip(meta["universe"], contexts))
         markets = await asyncio.gather(
             *(
                 get_market(client, asset["name"], ctx)
                 for asset, ctx in listed
-                if categories.get(asset["name"]) == CATEGORY
-                and not asset.get("isDelisted")
+                if asset["name"] in private
             )
         )
 
     print("Private-company perps on trade.xyz (Hyperliquid mainnet)\n")
     print(
-        f"{'Market':<14}{'Valuation':>11}{'Since start':>13}{'Spread':>9}"
+        f"{'Market':<16}{'Valuation':>11}{'Since start':>13}{'Spread':>9}"
         f"{'Bids / asks within 1%':>25}{'Open interest':>15}{'24h volume':>13}"
     )
     for m in sorted(filter(None, markets), key=lambda m: -m["valuation"]):
         print(
-            f"{m['coin']:<14}{f'${m['valuation']:,.1f}B':>11}"
+            f"{m['coin']:<16}{f'${m['valuation']:,.1f}B':>11}"
             f"{percent(m['move'], '+.1%'):>13}{percent(m['spread'], '.2%'):>9}"
             f"{depth_text(m['depth']):>25}{f'${m['open_interest']:,.0f}':>15}{f'${m['volume']:,.0f}':>13}"
         )
 
+    categories = dict(categories)
     closed = [
         asset["name"].removeprefix(f"{DEX}:")
         for asset, _ in listed
         if asset.get("isDelisted") and asset["name"] not in categories
     ]
     print(f"\nListed but closed, with no category yet: {', '.join(closed) or 'none'}")
+    if any(m and m["coin"].endswith("*") for m in markets):
+        print("\n* New market that trade.xyz has not described yet: check it before you trade")
     print(
         f"\nDepth comes from the top {BOOK_LEVELS} price levels per side. A plus sign means the"
         "\nlevels ended inside the 1% band, so the real depth is higher."

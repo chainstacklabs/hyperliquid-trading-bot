@@ -15,6 +15,9 @@ def allocated(monkeypatch, tmp_path, balance, pct):
             "perpDexs": [None],
             "meta": {"universe": [{"name": "BTC", "szDecimals": 5}]},
             "userAbstraction": "default",
+            "l2Book": {
+                "levels": [[{"px": "99.9", "sz": "1000"}], [{"px": "100.1", "sz": "1000"}]]
+            },
             "clearinghouseState": {
                 "marginSummary": {"accountValue": balance, "totalMarginUsed": "0"},
                 "assetPositions": [],
